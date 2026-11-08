@@ -87,6 +87,7 @@ export function buildPendingPostingCsv(
       "Recorded At",
       "Notes",
       "Review Issue",
+      "Savings Debit",
     ],
     ...entries.map((entry) => {
       const { repayment } = entry;
@@ -110,6 +111,11 @@ export function buildPendingPostingCsv(
         repayment.createdAt,
         repayment.notes,
         getRepaymentReviewIssue(entry),
+        repayment.operationType === "reversal"
+          ? "Not applicable"
+          : entry.preview?.allocation.savingsUsed == null
+            ? "Unavailable"
+            : Number(entry.preview.allocation.savingsUsed).toFixed(2),
       ];
     }),
   ];

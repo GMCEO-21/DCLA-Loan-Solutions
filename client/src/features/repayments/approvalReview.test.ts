@@ -140,6 +140,58 @@ describe("Posting review", () => {
     expect(csv).toContain(
       '"Ana Reyes","posting-b","loan-a","payment","pending","870.00","0.00","870.00"',
     );
+    expect(csv.split("\r\n")[0]).toContain('"Savings Debit"');
+    expect(csv.split("\r\n")[1]).toMatch(/,"0\.00"$/);
+  });
+
+  it("exports authoritative savings debit and keeps cash received independent from it", () => {
+    const csv = buildPendingPostingCsv([
+      {
+        ...entry,
+        repayment: {
+          ...entry.repayment,
+          amount: 1000,
+          useSavings: true,
+          savingsDepositAmount: 200,
+        },
+        preview: {
+          ...entry.preview!,
+          allocation: {
+            ...entry.preview!.allocation,
+            cashReceived: 1000,
+            savingsUsed: 630,
+            totalApplied: 1630,
+          },
+        },
+      },
+    ]);
+
+    expect(csv).toContain('"1000.00","200.00","1200.00","Yes"');
+    expect(csv.split("\r\n")[1]).toMatch(/,"630\.00"$/);
+  });
+
+  it("marks a missing allocation preview explicitly instead of exporting zero savings debit", () => {
+    const csv = buildPendingPostingCsv([
+      {
+        ...entry,
+        preview: null,
+        error: "Allocation unavailable",
+      },
+      {
+        ...entry,
+        repayment: {
+          ...entry.repayment,
+          id: "reversal-a",
+          operationType: "reversal",
+        },
+        preview: null,
+      },
+    ]);
+    const [, paymentRow, reversalRow] = csv.split("\r\n");
+
+    expect(paymentRow).toMatch(/,"Unavailable"$/);
+    expect(paymentRow).not.toMatch(/,"0\.00"$/);
+    expect(reversalRow).toMatch(/,"Not applicable"$/);
   });
 
   it("allows a posting that both uses and deposits savings", () => {

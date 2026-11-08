@@ -105,9 +105,27 @@ function renderPage() {
   );
 }
 
+function setCompactViewport(compact: boolean) {
+  Object.defineProperty(window, "matchMedia", {
+    configurable: true,
+    writable: true,
+    value: vi.fn().mockImplementation(() => ({
+      matches: compact,
+      media: "",
+      onchange: null,
+      addListener: vi.fn(),
+      removeListener: vi.fn(),
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      dispatchEvent: vi.fn(),
+    })),
+  });
+}
+
 describe("RepaymentApprovalsPage", () => {
   beforeEach(() => {
     vi.resetAllMocks();
+    setCompactViewport(false);
     actions.approveCollection.mockResolvedValue({
       batchId: "batch-1",
       centerId: "center-1",
@@ -214,20 +232,74 @@ describe("RepaymentApprovalsPage", () => {
     fireEvent.click(screen.getByRole("button", { name: "Approve" }));
     const dialog = screen.getByRole("dialog", { name: "Approve collection" });
     const borrower = await within(dialog).findByText("Maria Cruz");
-    const row = borrower.closest("tr");
+    const posting = borrower.closest("tbody");
 
-    expect(row).not.toBeNull();
+    expect(posting).not.toBeNull();
+    expect(
+      within(dialog).getByTestId("pending-postings-desktop"),
+    ).toBeInTheDocument();
     expect(
       within(dialog).getByRole("columnheader", { name: "Savings Debit" }),
     ).toBeInTheDocument();
-    expect(within(row!).getByText("\u20B1200.00")).toBeInTheDocument();
-    expect(within(row!).getByText("\u20B11,200.00")).toBeInTheDocument();
-    expect(within(row!).getByText("\u20B1500.00")).toBeInTheDocument();
+    expect(within(posting!).getByText("\u20B1200.00")).toBeInTheDocument();
+    expect(within(posting!).getByText("\u20B11,200.00")).toBeInTheDocument();
+    expect(within(posting!).getByText("\u20B1500.00")).toBeInTheDocument();
+    expect(within(posting!).getByText("Loan Balance")).toBeInTheDocument();
     await waitFor(() =>
       expect(
         within(dialog).getByRole("button", { name: "Approve Collection" }),
       ).toBeEnabled(),
     );
+  });
+
+  it("uses a stacked complete payment breakdown on compact viewports", async () => {
+    setCompactViewport(true);
+    repaymentsServiceMock.getPendingForCollection.mockResolvedValue([
+      {
+        ...paymentPosting,
+        amount: 1000,
+        useSavings: true,
+        savingsDepositAmount: 200,
+      },
+      reversalPosting,
+    ]);
+    repaymentsServiceMock.getAllocationPreview.mockResolvedValue({
+      ...paymentPreview,
+      allocation: {
+        ...paymentPreview.allocation,
+        cashReceived: 1000,
+        savingsUsed: 500,
+        totalApplied: 1500,
+      },
+    });
+    renderPage();
+
+    fireEvent.click(screen.getByRole("button", { name: "Approve" }));
+    const dialog = screen.getByRole("dialog", { name: "Approve collection" });
+    const compactReview = await within(dialog).findByTestId(
+      "pending-postings-mobile",
+    );
+    const posting = within(compactReview).getByTestId("posting-repayment-1");
+
+    expect(
+      within(dialog).queryByTestId("pending-postings-desktop"),
+    ).not.toBeInTheDocument();
+    expect(within(posting).getByText("Maria Cruz")).toBeInTheDocument();
+    expect(within(posting).getByText("Payment")).toBeInTheDocument();
+    expect(within(posting).getByText("Loan Payment")).toBeInTheDocument();
+    expect(within(posting).getByText("Savings Debit")).toBeInTheDocument();
+    expect(within(posting).getByText("Savings Deposit")).toBeInTheDocument();
+    expect(
+      within(posting).getByText("Total Cash Received"),
+    ).toBeInTheDocument();
+    expect(within(posting).getByText("\u20B1500.00")).toBeInTheDocument();
+    expect(within(posting).getByText("\u20B1200.00")).toBeInTheDocument();
+    expect(within(posting).getByText("\u20B11,200.00")).toBeInTheDocument();
+    expect(
+      within(posting).getByText("Posting ref: repayment-1"),
+    ).toBeInTheDocument();
+    expect(within(compactReview).getAllByRole("article")).toHaveLength(2);
+    expect(actions.approveCollection).not.toHaveBeenCalled();
   });
 
   it("shows the server-calculated charge allocation before approval", async () => {
@@ -264,21 +336,27 @@ describe("RepaymentApprovalsPage", () => {
       expect(within(dialog).getByText("₱430.00")).toBeInTheDocument(),
     );
     const borrowerCell = within(dialog).getByText("Maria Cruz");
-    const allocationRow = borrowerCell.closest("tr");
+    const allocationPosting = borrowerCell.closest("tbody");
 
     expect(repaymentsServiceMock.getAllocationPreview).toHaveBeenCalledWith(
       "repayment-1",
     );
-    expect(allocationRow).not.toBeNull();
+    expect(allocationPosting).not.toBeNull();
     expect(
-      within(allocationRow!).getByText("\u20B1100.00"),
+      within(allocationPosting!).getByText("\u20B1100.00"),
     ).toBeInTheDocument();
-    expect(within(allocationRow!).getByText("\u20B120.00")).toBeInTheDocument();
     expect(
-      within(allocationRow!).getByText("\u20B1430.00"),
+      within(allocationPosting!).getByText("\u20B120.00"),
     ).toBeInTheDocument();
-    expect(within(allocationRow!).getByText("\u20B150.00")).toBeInTheDocument();
-    expect(within(allocationRow!).getAllByText("₱1,500.00")).toHaveLength(2);
+    expect(
+      within(allocationPosting!).getByText("\u20B1430.00"),
+    ).toBeInTheDocument();
+    expect(
+      within(allocationPosting!).getByText("\u20B150.00"),
+    ).toBeInTheDocument();
+    expect(within(allocationPosting!).getAllByText("₱1,500.00")).toHaveLength(
+      2,
+    );
   });
 
   it("shows borrower names and posted amounts for payments and reversals before approval", async () => {
@@ -288,16 +366,16 @@ describe("RepaymentApprovalsPage", () => {
     const borrower = await within(dialog).findByText("Maria Cruz");
     const reversal = within(dialog).getByText("Ana Reyes");
     expect(
-      within(borrower.closest("tr")!).getByText("Payment"),
+      within(borrower.closest("tbody")!).getByText("Payment"),
     ).toBeInTheDocument();
     expect(
-      within(borrower.closest("tr")!).getAllByText("₱1,500.00"),
+      within(borrower.closest("tbody")!).getAllByText("₱1,500.00"),
     ).toHaveLength(3);
     expect(
-      within(reversal.closest("tr")!).getByText("Reversal"),
+      within(reversal.closest("tbody")!).getByText("Reversal"),
     ).toBeInTheDocument();
     expect(
-      within(reversal.closest("tr")!).getAllByText("₱500.00"),
+      within(reversal.closest("tbody")!).getAllByText("₱500.00"),
     ).toHaveLength(2);
     expect(
       within(dialog).getByText("Posting ref: repayment-1"),

@@ -9,6 +9,8 @@ import {
   TableHead,
   TableRow,
   Typography,
+  useMediaQuery,
+  useTheme,
 } from "@mui/material";
 import { formatRecordedTimestamp } from "@utils/dateTime";
 import {
@@ -23,38 +25,147 @@ const currency = (value: number | string) =>
     maximumFractionDigits: 2,
   })}`;
 
-export default function PendingPostingReview({
-  entries,
+const displayAmount = (value: number | string | null | undefined) =>
+  value == null ? "—" : currency(value);
+
+type PostingAmounts = {
+  loanPayment: number;
+  savingsDebit: number | null;
+  savingsDeposit: number;
+  totalCashReceived: number;
+  loanBalance: number | string | null;
+  penalty: number | null;
+  pastDueInterest: number | null;
+  appliedToLoan: number | null;
+};
+
+function getPostingAmounts(entry: RepaymentReviewEntry): PostingAmounts {
+  const { repayment, preview } = entry;
+  const issue = getRepaymentReviewIssue(entry);
+  const reversal = repayment.operationType === "reversal";
+  const allocation = !issue && !reversal ? preview?.allocation : null;
+  const savingsDeposit = Number(repayment.savingsDepositAmount ?? 0);
+  const loanPayment = Number(repayment.amount);
+
+  return {
+    loanPayment,
+    savingsDebit: allocation?.savingsUsed ?? null,
+    savingsDeposit,
+    totalCashReceived: loanPayment + savingsDeposit,
+    loanBalance: repayment.loan?.balance ?? null,
+    penalty: allocation?.penalty.amount ?? null,
+    pastDueInterest: allocation?.pastDueInterest.amount ?? null,
+    appliedToLoan: allocation?.contractual.amount ?? null,
+  };
+}
+
+function PostingIdentity({ entry }: { entry: RepaymentReviewEntry }) {
+  const { repayment } = entry;
+  const issue = getRepaymentReviewIssue(entry);
+
+  return (
+    <>
+      <Typography variant="body2" sx={{ fontWeight: 700 }}>
+        {getRepaymentBorrowerName(repayment)}
+      </Typography>
+      <Chip
+        label={`Loan: ${repayment.loan?.status ?? "Unavailable"}`}
+        size="small"
+        color={issue ? "warning" : "default"}
+        variant="outlined"
+        sx={{ my: 0.75 }}
+      />
+      <Typography
+        variant="caption"
+        component="div"
+        color="text.secondary"
+        sx={{ overflowWrap: "anywhere" }}
+      >
+        Posting ref: {repayment.id}
+      </Typography>
+      <Typography
+        variant="caption"
+        component="div"
+        color="text.secondary"
+        sx={{ overflowWrap: "anywhere" }}
+      >
+        Loan ref: {repayment.loan?.id ?? "Unavailable"}
+      </Typography>
+      <Typography variant="caption" component="div" color="text.secondary">
+        Posted: {formatRecordedTimestamp(repayment.createdAt)}
+      </Typography>
+      {repayment.notes && (
+        <Typography variant="caption" component="div">
+          Notes: {repayment.notes}
+        </Typography>
+      )}
+      {issue && (
+        <Box
+          role="alert"
+          sx={{ mt: 1, color: "warning.dark", overflowWrap: "anywhere" }}
+        >
+          <Typography variant="body2">Needs review: {issue}</Typography>
+        </Box>
+      )}
+    </>
+  );
+}
+
+function AmountMetric({
+  label,
+  value,
+  emphasis = false,
 }: {
-  entries: RepaymentReviewEntry[];
+  label: string;
+  value: number | string | null | undefined;
+  emphasis?: boolean;
 }) {
+  return (
+    <Box component="div" sx={{ minWidth: 0 }}>
+      <Typography
+        component="dt"
+        variant="caption"
+        color="text.secondary"
+        sx={{ mb: 0.25 }}
+      >
+        {label}
+      </Typography>
+      <Typography
+        component="dd"
+        variant="body2"
+        sx={{
+          m: 0,
+          fontWeight: emphasis ? 700 : 600,
+          fontVariantNumeric: "tabular-nums",
+          whiteSpace: "nowrap",
+        }}
+      >
+        {displayAmount(value)}
+      </Typography>
+    </Box>
+  );
+}
+
+function DesktopReview({ entries }: { entries: RepaymentReviewEntry[] }) {
   return (
     <TableContainer
       component={Paper}
       variant="outlined"
-      sx={{ mt: 2, overflowX: "auto" }}
+      data-testid="pending-postings-desktop"
+      sx={{ mt: 2, overflow: "hidden" }}
     >
-      <Table
-        size="small"
-        aria-label="Pending postings for review"
-        sx={{ minWidth: 1320 }}
-      >
+      <Table size="small" aria-label="Pending postings for review">
         <TableHead>
           <TableRow>
-            <TableCell
-              sx={{
-                minWidth: 260,
-                position: "sticky",
-                left: 0,
-                bgcolor: "background.default",
-                zIndex: 2,
-              }}
-            >
+            <TableCell sx={{ width: "28%", minWidth: 220 }}>
               Borrower and posting
             </TableCell>
-            <TableCell>Entry</TableCell>
+            <TableCell sx={{ width: 80 }}>Entry</TableCell>
             <TableCell align="right" sx={{ whiteSpace: "nowrap" }}>
               Loan Payment
+            </TableCell>
+            <TableCell align="right" sx={{ whiteSpace: "nowrap" }}>
+              Savings Debit
             </TableCell>
             <TableCell align="right" sx={{ whiteSpace: "nowrap" }}>
               Savings Deposit
@@ -62,145 +173,218 @@ export default function PendingPostingReview({
             <TableCell align="right" sx={{ whiteSpace: "nowrap" }}>
               Total Cash Received
             </TableCell>
-            <TableCell align="right" sx={{ whiteSpace: "nowrap" }}>
-              Loan balance
-            </TableCell>
-            <TableCell align="right">Penalty</TableCell>
-            <TableCell align="right" sx={{ whiteSpace: "nowrap" }}>
-              Past-due interest
-            </TableCell>
-            <TableCell align="right" sx={{ whiteSpace: "nowrap" }}>
-              Applied to loan
-            </TableCell>
-            <TableCell align="right" sx={{ whiteSpace: "nowrap" }}>
-              Savings Debit
-            </TableCell>
           </TableRow>
         </TableHead>
-        <TableBody>
-          {entries.map((entry) => {
-            const { repayment, preview } = entry;
-            const reversal = repayment.operationType === "reversal";
-            const issue = getRepaymentReviewIssue(entry);
-            const allocation = !issue && !reversal ? preview?.allocation : null;
-            const savingsDepositAmount = Number(
-              repayment.savingsDepositAmount ?? 0,
-            );
-            const totalCashReceived =
-              Number(repayment.amount) + savingsDepositAmount;
-            return (
-              <TableRow key={repayment.id}>
+        {entries.map((entry) => {
+          const { repayment } = entry;
+          const amounts = getPostingAmounts(entry);
+
+          return (
+            <TableBody
+              key={repayment.id}
+              data-testid={`posting-${repayment.id}`}
+            >
+              <TableRow>
                 <TableCell
                   sx={{
                     verticalAlign: "top",
-                    maxWidth: 320,
+                    maxWidth: 300,
                     overflowWrap: "anywhere",
-                    position: "sticky",
-                    left: 0,
-                    bgcolor: "background.paper",
-                    zIndex: 1,
+                    borderBottom: 0,
                   }}
                 >
-                  <Typography variant="body2" sx={{ fontWeight: 700 }}>
-                    {getRepaymentBorrowerName(repayment)}
-                  </Typography>
-                  <Chip
-                    label={`Loan: ${repayment.loan?.status ?? "Unavailable"}`}
-                    size="small"
-                    color={issue ? "warning" : "default"}
-                    variant="outlined"
-                    sx={{ my: 0.75 }}
-                  />
-                  <Typography
-                    variant="caption"
-                    component="div"
-                    color="text.secondary"
-                  >
-                    Posting ref: {repayment.id}
-                  </Typography>
-                  <Typography
-                    variant="caption"
-                    component="div"
-                    color="text.secondary"
-                  >
-                    Loan ref: {repayment.loan?.id ?? "Unavailable"}
-                  </Typography>
-                  <Typography
-                    variant="caption"
-                    component="div"
-                    color="text.secondary"
-                  >
-                    Posted: {formatRecordedTimestamp(repayment.createdAt)}
-                  </Typography>
-                  {repayment.notes && (
-                    <Typography variant="caption" component="div">
-                      Notes: {repayment.notes}
-                    </Typography>
-                  )}
-                  {issue && (
-                    <Box sx={{ mt: 1, color: "warning.dark" }}>
-                      <Typography variant="body2">
-                        Needs review: {issue}
-                      </Typography>
-                    </Box>
-                  )}
+                  <PostingIdentity entry={entry} />
                 </TableCell>
-                <TableCell sx={{ verticalAlign: "top" }}>
-                  {reversal ? "Reversal" : "Payment"}
-                </TableCell>
-                <TableCell
-                  align="right"
-                  sx={{
-                    verticalAlign: "top",
-                    whiteSpace: "nowrap",
-                    fontWeight: 700,
-                  }}
-                >
-                  {currency(repayment.amount)}
-                </TableCell>
-                <TableCell
-                  align="right"
-                  sx={{ verticalAlign: "top", whiteSpace: "nowrap" }}
-                >
-                  {currency(savingsDepositAmount)}
-                </TableCell>
-                <TableCell
-                  align="right"
-                  sx={{
-                    verticalAlign: "top",
-                    whiteSpace: "nowrap",
-                    fontWeight: 700,
-                  }}
-                >
-                  {currency(totalCashReceived)}
-                </TableCell>
-                <TableCell
-                  align="right"
-                  sx={{ verticalAlign: "top", whiteSpace: "nowrap" }}
-                >
-                  {repayment.loan?.balance == null
-                    ? "Unavailable"
-                    : currency(repayment.loan.balance)}
+                <TableCell sx={{ verticalAlign: "top", borderBottom: 0 }}>
+                  {repayment.operationType === "reversal"
+                    ? "Reversal"
+                    : "Payment"}
                 </TableCell>
                 {[
-                  allocation?.penalty.amount,
-                  allocation?.pastDueInterest.amount,
-                  allocation?.contractual.amount,
-                  allocation?.savingsUsed,
+                  amounts.loanPayment,
+                  amounts.savingsDebit,
+                  amounts.savingsDeposit,
+                  amounts.totalCashReceived,
                 ].map((amount, index) => (
                   <TableCell
                     key={index}
                     align="right"
-                    sx={{ verticalAlign: "top", whiteSpace: "nowrap" }}
+                    sx={{
+                      verticalAlign: "top",
+                      borderBottom: 0,
+                      whiteSpace: "nowrap",
+                      fontWeight: index === 0 || index === 3 ? 700 : 600,
+                      fontVariantNumeric: "tabular-nums",
+                    }}
                   >
-                    {amount == null ? "—" : currency(amount)}
+                    {displayAmount(amount)}
                   </TableCell>
                 ))}
               </TableRow>
-            );
-          })}
-        </TableBody>
+              <TableRow>
+                <TableCell colSpan={6} sx={{ pt: 0, pb: 1.5 }}>
+                  <Box
+                    component="dl"
+                    aria-label={`${getRepaymentBorrowerName(repayment)} additional allocation details`}
+                    sx={{
+                      display: "grid",
+                      gridTemplateColumns: "repeat(4, minmax(0, 1fr))",
+                      gap: 2,
+                      m: 0,
+                      p: 1.5,
+                      bgcolor: "action.hover",
+                      borderRadius: 1,
+                    }}
+                  >
+                    <AmountMetric
+                      label="Loan Balance"
+                      value={amounts.loanBalance}
+                    />
+                    <AmountMetric label="Penalty" value={amounts.penalty} />
+                    <AmountMetric
+                      label="Past-due Interest"
+                      value={amounts.pastDueInterest}
+                    />
+                    <AmountMetric
+                      label="Applied to Loan"
+                      value={amounts.appliedToLoan}
+                    />
+                  </Box>
+                </TableCell>
+              </TableRow>
+            </TableBody>
+          );
+        })}
       </Table>
     </TableContainer>
+  );
+}
+
+function CompactReview({ entries }: { entries: RepaymentReviewEntry[] }) {
+  return (
+    <Box
+      data-testid="pending-postings-mobile"
+      aria-label="Pending postings for review"
+      sx={{ display: "grid", gap: 1.5, mt: 2 }}
+    >
+      {entries.map((entry) => {
+        const { repayment } = entry;
+        const amounts = getPostingAmounts(entry);
+
+        return (
+          <Paper
+            key={repayment.id}
+            component="article"
+            variant="outlined"
+            data-testid={`posting-${repayment.id}`}
+            sx={{ p: { xs: 1.5, sm: 2 }, borderRadius: 1 }}
+          >
+            <Box
+              sx={{
+                display: "flex",
+                alignItems: "flex-start",
+                justifyContent: "space-between",
+                gap: 1,
+                mb: 1.5,
+              }}
+            >
+              <Box sx={{ minWidth: 0 }}>
+                <PostingIdentity entry={entry} />
+              </Box>
+              <Chip
+                label={
+                  repayment.operationType === "reversal"
+                    ? "Reversal"
+                    : "Payment"
+                }
+                size="small"
+                color={
+                  repayment.operationType === "reversal" ? "warning" : "primary"
+                }
+                variant="outlined"
+              />
+            </Box>
+
+            <Box
+              component="dl"
+              aria-label="Primary payment amounts"
+              sx={{
+                display: "grid",
+                gridTemplateColumns: "repeat(2, minmax(0, 1fr))",
+                gap: 1.5,
+                m: 0,
+                p: 1.5,
+                bgcolor: "action.hover",
+                borderRadius: 1,
+              }}
+            >
+              <AmountMetric
+                label="Loan Payment"
+                value={amounts.loanPayment}
+                emphasis
+              />
+              <AmountMetric
+                label="Savings Debit"
+                value={amounts.savingsDebit}
+              />
+              <AmountMetric
+                label="Savings Deposit"
+                value={amounts.savingsDeposit}
+              />
+              <AmountMetric
+                label="Total Cash Received"
+                value={amounts.totalCashReceived}
+                emphasis
+              />
+            </Box>
+
+            <Typography
+              variant="overline"
+              component="h4"
+              color="text.secondary"
+              sx={{ display: "block", mt: 1.5, mb: 0.75 }}
+            >
+              Additional details
+            </Typography>
+            <Box
+              component="dl"
+              aria-label="Additional loan and allocation details"
+              sx={{
+                display: "grid",
+                gridTemplateColumns: "repeat(2, minmax(0, 1fr))",
+                gap: 1.5,
+                m: 0,
+              }}
+            >
+              <AmountMetric label="Loan Balance" value={amounts.loanBalance} />
+              <AmountMetric label="Penalty" value={amounts.penalty} />
+              <AmountMetric
+                label="Past-due Interest"
+                value={amounts.pastDueInterest}
+              />
+              <AmountMetric
+                label="Applied to Loan"
+                value={amounts.appliedToLoan}
+              />
+            </Box>
+          </Paper>
+        );
+      })}
+    </Box>
+  );
+}
+
+export default function PendingPostingReview({
+  entries,
+}: {
+  entries: RepaymentReviewEntry[];
+}) {
+  const theme = useTheme();
+  const compact = useMediaQuery(theme.breakpoints.down("lg"));
+
+  return compact ? (
+    <CompactReview entries={entries} />
+  ) : (
+    <DesktopReview entries={entries} />
   );
 }
