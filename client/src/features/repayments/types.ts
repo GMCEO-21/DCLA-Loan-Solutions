@@ -22,6 +22,7 @@ export interface RepaymentLoan {
 export interface Repayment {
   id: string;
   amount: number;
+  savingsDepositAmount?: number;
   notes?: string | null;
   collectionDate?: string | null;
   useSavings?: boolean;

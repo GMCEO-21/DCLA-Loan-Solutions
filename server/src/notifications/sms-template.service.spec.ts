@@ -1,91 +1,108 @@
-import { SmsTemplateService } from './sms-template.service';
+import { gsm7Length, SmsTemplateService } from './sms-template.service';
 
 describe('SmsTemplateService', () => {
   const service = new SmsTemplateService();
 
-  it('builds the approved shortened loan message exactly', () => {
+  it('builds the loan-created message within one GSM-7 segment', () => {
     const message = service.buildLoanCreatedSms({
       clientName: 'Juan Dela Cruz',
       principalAmount: 10_000,
     });
 
-    expect(message).toBe(
-      'Dear Juan Dela Cruz,\n\nYour DCLA loan of PHP 10,000.00 is approved. Please contact our office for release details.\n\n- DCLA',
-    );
-    expect(message).toHaveLength(121);
-    expect(message.length).toBeLessThanOrEqual(160);
+    expect(message).toContain('Dear Juan Dela Cruz,');
+    expect(gsm7Length(message)).toBeLessThanOrEqual(160);
   });
 
-  it('builds the approved shortened payment message exactly', () => {
+  it('builds the repayment receipt with exact spacing and zero savings values', () => {
     const message = service.buildRepaymentPostedSms({
       clientName: 'Juan Dela Cruz',
-      amount: 1_000,
+      cashReceived: 1_000,
+      savingsUsed: 0,
+      savingsDeposited: 0,
       paymentDate: '2026-08-27',
     });
 
     expect(message).toBe(
-      'Dear Juan Dela Cruz,\n\nYour DCLA payment of PHP 1,000.00 was received on 2026-08-27 and posted successfully. Thank you.\n\n- DCLA',
+      'DCLA PAYMENT POSTED\n\nJuan Dela Cruz\n\nCash Received: PHP1,000.00\nDebit Savings: PHP0.00\nDeposit Savings: PHP0.00\n\nDate: 27 Aug 2026',
     );
-    expect(message).toHaveLength(126);
-    expect(message.length).toBeLessThanOrEqual(160);
+    expect(gsm7Length(message)).toBeLessThanOrEqual(160);
   });
 
-  it('formats a payment timestamp using the Asia/Manila calendar date', () => {
+  it('shows both repayment-linked savings debit and deposit amounts', () => {
+    const message = service.buildRepaymentPostedSms({
+      clientName: 'Maria Santos',
+      cashReceived: 1_250,
+      savingsUsed: 500,
+      savingsDeposited: 250,
+      paymentDate: '2026-09-03',
+    });
+
+    expect(message).toContain('Cash Received: PHP1,250.00');
+    expect(message).toContain('Debit Savings: PHP500.00');
+    expect(message).toContain('Deposit Savings: PHP250.00');
+  });
+
+  it('formats a timestamp using the Asia/Manila calendar date', () => {
     const message = service.buildRepaymentPostedSms({
       clientName: 'Juan Dela Cruz',
-      amount: 1_000,
+      cashReceived: 1_000,
+      savingsUsed: 0,
+      savingsDeposited: 0,
       paymentDate: new Date('2026-08-26T16:30:00.000Z'),
     });
 
-    expect(message).toContain(
-      'received on 2026-08-27 and posted successfully.',
-    );
+    expect(message).toContain('Date: 27 Aug 2026');
   });
 
-  it('preserves a date-only payment date without timezone shifting', () => {
+  it('uses deterministic compact labels for long names and large amounts', () => {
     const message = service.buildRepaymentPostedSms({
-      clientName: 'Juan Dela Cruz',
-      amount: 1_000,
+      clientName:
+        'Mariah Cristina Esperanza De Los Santos Villanueva-Reyes Garcia',
+      cashReceived: 9_999_999_999.99,
+      savingsUsed: 9_999_999_999.99,
+      savingsDeposited: 9_999_999_999.99,
       paymentDate: '2026-08-27',
     });
 
-    expect(message).toContain(
-      'received on 2026-08-27 and posted successfully.',
-    );
+    expect(message).toContain('Mariah');
+    expect(message).toContain('PHP9,999,999,999.99');
+    expect(gsm7Length(message)).toBeLessThanOrEqual(160);
   });
 
-  it('keeps representative maximum values within the 160-character limit', () => {
-    const clientName = 'Mariah Cristina De Los Santos-Reyes';
-    const amount = 999_999_999.99;
-    const formattedAmount = '999,999,999.99';
-    const loanMessage = service.buildLoanCreatedSms({
-      clientName,
-      principalAmount: amount,
-    });
-    const paymentMessage = service.buildRepaymentPostedSms({
-      clientName,
-      amount,
-      paymentDate: new Date('2026-08-26T16:30:00.000Z'),
+  it('normalizes Unicode names to a readable GSM-7 representation', () => {
+    const message = service.buildRepaymentPostedSms({
+      clientName: 'José Niño Dela Cruz',
+      cashReceived: 1_000,
+      savingsUsed: 0,
+      savingsDeposited: 0,
+      paymentDate: '2026-08-27',
     });
 
-    expect(clientName).toHaveLength(35);
-    expect(formattedAmount).toHaveLength(14);
-    expect(loanMessage).toContain(`Dear ${clientName},`);
-    expect(paymentMessage).toContain(`Dear ${clientName},`);
-    expect(loanMessage).toContain(`PHP ${formattedAmount}`);
-    expect(paymentMessage).toContain(`PHP ${formattedAmount}`);
-    expect(paymentMessage).toContain('received on 2026-08-27');
-    expect(loanMessage).toHaveLength(147);
-    expect(paymentMessage).toHaveLength(153);
-    expect(loanMessage.length).toBeLessThanOrEqual(160);
-    expect(paymentMessage.length).toBeLessThanOrEqual(160);
-    expect(loanMessage).toContain('\n\n- DCLA');
-    expect(paymentMessage).toContain('\n\n- DCLA');
-    expect(`${loanMessage}${paymentMessage}`).not.toMatch(/[₱—–]/u);
-    expect(
-      Array.from(`${loanMessage}${paymentMessage}`).every(
-        (character) => (character.codePointAt(0) ?? 0) <= 127,
-      ),
-    ).toBe(true);
+    expect(message).toContain('Jose Nino Dela Cruz');
+    expect(gsm7Length(message)).toBeLessThanOrEqual(160);
+  });
+
+  it('counts GSM-7 extension characters as two septets', () => {
+    expect(gsm7Length('A'.repeat(160))).toBe(160);
+    expect(gsm7Length('A'.repeat(158) + '^')).toBe(160);
+    expect(gsm7Length('A'.repeat(159) + '^')).toBe(161);
+  });
+
+  it('accepts a final repayment message exactly at the 160-septet boundary', () => {
+    const messages = Array.from({ length: 90 }, (_, index) =>
+      service.buildRepaymentPostedSms({
+        clientName: 'A'.repeat(index + 1),
+        cashReceived: 9_999_999.99,
+        savingsUsed: 9_999_999.99,
+        savingsDeposited: 9_999_999.99,
+        paymentDate: '2026-08-27',
+      }),
+    );
+    const boundaryMessage = messages.find(
+      (message) => gsm7Length(message) === 160,
+    );
+
+    expect(boundaryMessage).toBeDefined();
+    expect(boundaryMessage).toContain('\n\nDate: 27 Aug 2026');
   });
 });

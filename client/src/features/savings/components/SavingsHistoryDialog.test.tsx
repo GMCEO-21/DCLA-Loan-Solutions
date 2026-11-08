@@ -5,7 +5,11 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ThemeProvider } from "@mui/material/styles";
 import { theme } from "../../../theme/theme";
 import savingsService from "../api";
-import type { SavingsHistoryResponse, SavingsHistoryScope } from "../types";
+import type {
+  SavingsHistoryResponse,
+  SavingsHistoryScope,
+  SavingsLedgerHistoryItem,
+} from "../types";
 import SavingsHistoryDialog from "./SavingsHistoryDialog";
 
 vi.mock("../api", () => ({
@@ -146,6 +150,42 @@ describe("SavingsHistoryDialog", () => {
     expect(await screen.findByText("Balance Before")).toBeInTheDocument();
     expect(screen.getByText("Sep 3, 2026, 10:35 AM")).toBeInTheDocument();
     expect(screen.getByText("manual_savings")).toBeInTheDocument();
+  });
+
+  it("renders repayment-linked savings deposits and reversals with signed amounts", async () => {
+    vi.mocked(savingsService.getHistory).mockResolvedValue({
+      scope: "ledger",
+      items: [
+        {
+          ...(ledgerResponse().items[0] as SavingsLedgerHistoryItem),
+          id: "repayment-deposit",
+          eventType: "repayment_deposit",
+          amount: "200.00",
+          balanceBefore: "1000.00",
+          balanceAfter: "1200.00",
+        },
+        {
+          ...(ledgerResponse().items[0] as SavingsLedgerHistoryItem),
+          id: "repayment-deposit-reversal",
+          eventType: "repayment_deposit_reversal",
+          amount: "-200.00",
+          balanceBefore: "1200.00",
+          balanceAfter: "1000.00",
+        },
+      ],
+      pagination: { page: 1, limit: 25, total: 2, totalPages: 1 },
+    });
+
+    renderHistory();
+
+    expect(
+      await screen.findByText("Repayment Savings Deposit"),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText("Repayment Savings Deposit Reversal"),
+    ).toBeInTheDocument();
+    expect(screen.getByText("+₱200.00")).toBeInTheDocument();
+    expect(screen.getByText("-₱200.00")).toBeInTheDocument();
   });
 
   it("preserves full-screen geometry on mobile", () => {

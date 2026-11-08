@@ -24,6 +24,8 @@ export type SavingsEventType =
   | "manual_deposit"
   | "manual_withdrawal"
   | "repayment_debit"
+  | "repayment_deposit"
+  | "repayment_deposit_reversal"
   | "repayment_reversal_credit";
 
 export interface SavingsHistoryPagination {

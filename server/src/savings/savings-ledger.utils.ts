@@ -30,3 +30,15 @@ export function repaymentSavingsReversalIdempotencyKey(
 ): string {
   return `repayment:v1:${reversalRepaymentId}:savings-reversal-credit`;
 }
+
+export function repaymentSavingsDepositIdempotencyKey(
+  repaymentId: string,
+): string {
+  return `repayment:v1:${repaymentId}:savings-deposit`;
+}
+
+export function repaymentSavingsDepositReversalIdempotencyKey(
+  reversalRepaymentId: string,
+): string {
+  return `repayment:v1:${reversalRepaymentId}:savings-deposit-reversal`;
+}

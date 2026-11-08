@@ -12,6 +12,7 @@ import { LoanRepaymentSchedule } from './entities/loan-repayment-schedule.entity
 import { LoanRepaymentAllocation } from './entities/loan-repayment-allocation.entity';
 import { Savings } from '../savings/savings.entity';
 import { CollectionBatch } from './entities/collection-batch.entity';
+import { SavingsModule } from '../savings/savings.module';
 
 @Module({
   imports: [
@@ -27,6 +28,7 @@ import { CollectionBatch } from './entities/collection-batch.entity';
       CollectionBatch,
     ]),
     LoansModule,
+    SavingsModule,
   ],
   providers: [RepaymentsService],
   controllers: [RepaymentsController],

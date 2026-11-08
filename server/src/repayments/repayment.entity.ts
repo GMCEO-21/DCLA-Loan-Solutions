@@ -44,6 +44,9 @@ export class Repayment {
   @Column('decimal', { precision: 12, scale: 2 })
   amount: number;
 
+  @Column('decimal', { precision: 12, scale: 2, default: 0 })
+  savingsDepositAmount: number;
+
   @Column({ type: 'text', nullable: true })
   notes: string;
 

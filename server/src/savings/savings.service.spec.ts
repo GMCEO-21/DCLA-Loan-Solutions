@@ -408,3 +408,68 @@ describe('SavingsService', () => {
     });
   });
 });
+
+describe('SavingsService repayment deposits', () => {
+  it('uses the supplied transaction and is idempotent for a repayment', async () => {
+    const member = { id: 'member-1' } as Member;
+    const loan = {
+      id: 'loan-1',
+      borrower: member,
+      status: 'active',
+      savings: 500,
+    } as Loan;
+    let savedEntry: Savings | null = null;
+    const savingsRepository = {
+      findOne: jest.fn(async () => savedEntry),
+      create: jest.fn((value: Partial<Savings>) => ({
+        id: 'entry-1',
+        ...value,
+      })),
+      save: jest.fn(async (value: Savings) => {
+        savedEntry = value;
+        return value;
+      }),
+    };
+    const loanRepository = {
+      save: jest.fn(async (value: Loan) => value),
+    };
+    const manager = {
+      getRepository: jest.fn((entity) => {
+        if (entity === Savings) return savingsRepository;
+        if (entity === Loan) return loanRepository;
+        throw new Error('Unexpected repository');
+      }),
+    } as unknown as EntityManager;
+    const service = new SavingsService(
+      {} as Repository<Savings>,
+      {} as Repository<Member>,
+      {} as Repository<Loan>,
+      {} as LoansService,
+    );
+    const input = {
+      manager,
+      member,
+      loan,
+      amount: 250,
+      repaymentId: '10000000-0000-4000-8000-000000000001',
+      businessDate: '2026-11-08',
+      actorId: '20000000-0000-4000-8000-000000000001',
+    };
+
+    await service.depositForApprovedRepayment(input);
+    await service.depositForApprovedRepayment(input);
+
+    expect(loan.savings).toBe(750);
+    expect(loanRepository.save).toHaveBeenCalledTimes(1);
+    expect(savingsRepository.save).toHaveBeenCalledTimes(1);
+    expect(savedEntry).toMatchObject({
+      amount: 250,
+      eventType: SavingsEventType.REPAYMENT_DEPOSIT,
+      balanceBefore: 500,
+      balanceAfter: 750,
+      referenceType: 'repayment',
+      referenceId: input.repaymentId,
+      idempotencyKey: `repayment:v1:${input.repaymentId}:savings-deposit`,
+    });
+  });
+});

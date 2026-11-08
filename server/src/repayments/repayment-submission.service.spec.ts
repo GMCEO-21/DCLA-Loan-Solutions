@@ -9,6 +9,7 @@ import { LoanRepaymentSchedule } from './entities/loan-repayment-schedule.entity
 import { LoanRepaymentAllocation } from './entities/loan-repayment-allocation.entity';
 import { CollectionBatch } from './entities/collection-batch.entity';
 import { Savings } from '../savings/savings.entity';
+import { SavingsService } from '../savings/savings.service';
 import { LoansService } from '../loans/loans.service';
 import { LoanChargesService } from '../loans/loan-charges.service';
 import { LoanChargePolicyService } from '../loans/loan-charge-policy.service';
@@ -45,6 +46,7 @@ function harness() {
     pastDueInterestWaived: 0,
   } as Loan;
   let pending: Repayment[] = [];
+  let savedRepayment: Repayment | null = null;
   const builder = {
     setLock: jest.fn().mockReturnThis(),
     where: jest.fn().mockReturnThis(),
@@ -57,8 +59,12 @@ function harness() {
   };
   const repaymentRepository = {
     find: jest.fn(() => Promise.resolve(pending)),
+    findOne: jest.fn(() => Promise.resolve(savedRepayment)),
     create: jest.fn((value: Partial<Repayment>) => value),
-    save: jest.fn((value: Repayment) => Promise.resolve(value)),
+    save: jest.fn((value: Repayment) => {
+      savedRepayment = value;
+      return Promise.resolve(value);
+    }),
   };
   const batchRepository = {
     findOne: jest.fn().mockResolvedValue(null),
@@ -96,7 +102,7 @@ function harness() {
       return Promise.resolve({ chargeCount: 1, skippedPendingCount: 0 });
     });
   const service = new RepaymentsService(
-    { manager } as unknown as Repository<Repayment>,
+    { manager, ...repaymentRepository } as unknown as Repository<Repayment>,
     {} as Repository<Loan>,
     {} as Repository<Member>,
     {} as Repository<Center>,
@@ -107,8 +113,13 @@ function harness() {
     {} as Repository<CollectionBatch>,
     {} as LoansService,
     charges,
+    {} as SavingsService,
   );
-  const submit = (amount: number, useSavings = false) =>
+  const submit = (
+    amount: number,
+    useSavings = false,
+    savingsDepositAmount = 0,
+  ) =>
     service.create(
       {
         loanId: 'loan',
@@ -116,6 +127,7 @@ function harness() {
         centerId: 'center',
         amount,
         useSavings,
+        savingsDepositAmount,
         collectionDate: '2026-10-29',
       },
       { role: 'cashier' },
@@ -152,6 +164,55 @@ describe('Repayment submission guards', () => {
       amount: 450,
     });
     expect(test.loan.balance).toBe(450);
+  });
+
+  it('persists a savings deposit on the pending posting without changing savings', async () => {
+    const test = harness();
+
+    await expect(test.submit(100, false, 250)).resolves.toMatchObject({
+      status: RepaymentStatus.PENDING,
+      amount: 100,
+      savingsDepositAmount: 250,
+    });
+    expect(test.loan.savings).toBe(500);
+  });
+
+  it('persists both savings operations without changing savings while pending', async () => {
+    const test = harness();
+    await expect(test.submit(100, true, 50)).resolves.toMatchObject({
+      status: RepaymentStatus.PENDING,
+      amount: 100,
+      useSavings: true,
+      savingsDepositAmount: 50,
+    });
+    expect(test.loan.savings).toBe(500);
+  });
+
+  it('leaves savings untouched when a combined pending repayment is rejected', async () => {
+    const test = harness();
+    const pendingRepayment = await test.submit(100, true, 50);
+
+    await expect(
+      test.service.rejectRepayment(
+        pendingRepayment.id,
+        '20000000-0000-4000-8000-000000000001',
+        'Incorrect posting',
+      ),
+    ).resolves.toMatchObject({
+      status: RepaymentStatus.REJECTED,
+      savingsDepositAmount: 50,
+      useSavings: true,
+    });
+    expect(test.loan.savings).toBe(500);
+  });
+
+  it('rejects invalid savings deposits', async () => {
+    await expect(harness().submit(100, false, -1)).rejects.toThrow(
+      'non-negative number',
+    );
+    await expect(harness().submit(100, false, 1.001)).rejects.toThrow(
+      'at most two decimal places',
+    );
   });
 
   it('accepts an advance larger than the weekly installment', async () => {

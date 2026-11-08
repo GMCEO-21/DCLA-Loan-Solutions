@@ -14,12 +14,16 @@ import {
   CardContent,
   Divider,
   IconButton,
+  InputAdornment,
 } from "@mui/material";
 import { Payment, AccountBalance, Savings, Close } from "@mui/icons-material";
 import { useState, useEffect } from "react";
 import collectionsService from "../api";
 import type { MemberWithLoans } from "../types";
-import type { Repayment, RepaymentPaymentLimit } from "@features/repayments/types";
+import type {
+  Repayment,
+  RepaymentPaymentLimit,
+} from "@features/repayments/types";
 import { getApiErrorMessage } from "@utils/apiError";
 
 type MemberLoan = MemberWithLoans["loans"][number] & {
@@ -31,6 +35,36 @@ const getActiveLoans = (member: MemberWithLoans): MemberLoan[] =>
   ((member.loans ?? []) as MemberLoan[]).filter(
     (loan) => (loan.status || "").toLowerCase() === "active",
   );
+
+const currencyFieldSx = {
+  mb: 2,
+  "& .MuiInputBase-input": {
+    fontVariantNumeric: "tabular-nums",
+  },
+} as const;
+
+function PesoAdornment() {
+  return (
+    <InputAdornment
+      position="start"
+      sx={{
+        alignSelf: "center",
+        flexShrink: 0,
+        whiteSpace: "nowrap",
+        "& .MuiTypography-root": { lineHeight: 1, whiteSpace: "nowrap" },
+      }}
+    >
+      <Typography
+        component="span"
+        variant="body1"
+        color="text.secondary"
+        aria-hidden="true"
+      >
+        ₱
+      </Typography>
+    </InputAdornment>
+  );
+}
 
 interface PaymentDialogProps {
   open: boolean;
@@ -52,11 +86,13 @@ export function PaymentDialog({
   collectionDate,
 }: PaymentDialogProps) {
   const [paymentAmount, setPaymentAmount] = useState("");
+  const [savingsDepositAmount, setSavingsDepositAmount] = useState("0");
   const [paymentNotes, setPaymentNotes] = useState("");
   const [useSavings, setUseSavings] = useState(false);
   const [processing, setProcessing] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [paymentLimit, setPaymentLimit] = useState<RepaymentPaymentLimit | null>(null);
+  const [paymentLimit, setPaymentLimit] =
+    useState<RepaymentPaymentLimit | null>(null);
   const [limitError, setLimitError] = useState<string | null>(null);
   const [limitRequest, setLimitRequest] = useState(0);
   const activeLoans = member ? getActiveLoans(member) : [];
@@ -68,22 +104,39 @@ export function PaymentDialog({
     setPaymentLimit(null);
     setLimitError(null);
     if (open && activeLoanId) {
-      collectionsService.getPaymentLimit(activeLoanId).then((limit) => {
-        if (cancelled) return;
-        if (limit.loanId !== activeLoanId || limit.loanStatus !== "active" ||
-          ![limit.maximumCashAmount, limit.weeklyPaymentTarget, limit.availableSavings].every((value) => Number.isFinite(value) && value >= 0)) {
-          throw new Error("Payment limit is unavailable. Refresh before posting.");
-        }
-        setPaymentLimit(limit);
-      }).catch((cause: unknown) => {
-        if (!cancelled) setLimitError(getApiErrorMessage(cause));
-      });
+      collectionsService
+        .getPaymentLimit(activeLoanId)
+        .then((limit) => {
+          if (cancelled) return;
+          if (
+            limit.loanId !== activeLoanId ||
+            limit.loanStatus !== "active" ||
+            ![
+              limit.maximumCashAmount,
+              limit.weeklyPaymentTarget,
+              limit.availableSavings,
+            ].every((value) => Number.isFinite(value) && value >= 0)
+          ) {
+            throw new Error(
+              "Payment limit is unavailable. Refresh before posting.",
+            );
+          }
+          setPaymentLimit(limit);
+        })
+        .catch((cause: unknown) => {
+          if (!cancelled) setLimitError(getApiErrorMessage(cause));
+        });
     }
-    return () => { cancelled = true; };
+    return () => {
+      cancelled = true;
+    };
   }, [open, activeLoanId, limitRequest]);
 
   useEffect(() => {
-    if (paymentLimit && Number(paymentAmount || "0") >= paymentLimit.weeklyPaymentTarget) {
+    if (
+      paymentLimit &&
+      Number(paymentAmount || "0") >= paymentLimit.weeklyPaymentTarget
+    ) {
       setUseSavings(false);
     }
   }, [paymentAmount, paymentLimit]);
@@ -92,6 +145,7 @@ export function PaymentDialog({
   useEffect(() => {
     if (open && member) {
       setPaymentAmount("");
+      setSavingsDepositAmount("0");
       setPaymentNotes("");
       setUseSavings(false);
       setError(null);
@@ -106,10 +160,19 @@ export function PaymentDialog({
 
     try {
       const amount = Number(paymentAmount || "0");
+      const depositAmount = Number(savingsDepositAmount || "0");
       if (!Number.isFinite(amount) || amount < 0) {
         throw new Error("Payment amount must be a positive number or zero");
       }
-
+      if (!Number.isFinite(depositAmount) || depositAmount < 0) {
+        throw new Error("Savings deposit must be a non-negative number");
+      }
+      if (
+        Math.abs(depositAmount * 100 - Math.round(depositAmount * 100)) >
+        0.0000001
+      ) {
+        throw new Error("Savings deposit must use at most two decimal places.");
+      }
       const activeLoans = getActiveLoans(member);
       const activeLoan = activeLoans[0];
       if (!activeLoan) {
@@ -127,8 +190,13 @@ export function PaymentDialog({
       if (Math.abs(amount * 100 - Math.round(amount * 100)) > 0.0000001) {
         throw new Error("Payment amount must use at most two decimal places.");
       }
-      if (Math.round(amount * 100) > Math.round(paymentLimit.maximumCashAmount * 100)) {
-        throw new Error(`Payment exceeds the remaining payable amount. Maximum cash payment is ${formatCurrency(paymentLimit.maximumCashAmount)}.`);
+      if (
+        Math.round(amount * 100) >
+        Math.round(paymentLimit.maximumCashAmount * 100)
+      ) {
+        throw new Error(
+          `Payment exceeds the remaining payable amount. Maximum cash payment is ${formatCurrency(paymentLimit.maximumCashAmount)}.`,
+        );
       }
       const weeklyPaymentDue = paymentLimit.weeklyPaymentTarget;
       const availableSavings = paymentLimit.availableSavings;
@@ -163,6 +231,7 @@ export function PaymentDialog({
         memberId: member.id,
         centerId,
         amount: numericAmount,
+        savingsDepositAmount: depositAmount,
         collectionDate,
         notes: paymentNotes,
         useSavings,
@@ -184,22 +253,49 @@ export function PaymentDialog({
     activeLoan?.weeklyPaymentAmount || member.weeklyPaymentAmount || 0;
   const availableSavings = paymentLimit?.availableSavings ?? 0;
   const parsedAmount = Number(paymentAmount || "0");
+  const parsedSavingsDeposit = Number(savingsDepositAmount || "0");
   const paymentAmountNum = Number.isFinite(parsedAmount) ? parsedAmount : 0;
-  const invalidAmount = !Number.isFinite(parsedAmount) || parsedAmount < 0 ||
+  const savingsDepositAmountNum = Number.isFinite(parsedSavingsDeposit)
+    ? parsedSavingsDeposit
+    : 0;
+  const invalidAmount =
+    !Number.isFinite(parsedAmount) ||
+    parsedAmount < 0 ||
     Math.abs(parsedAmount * 100 - Math.round(parsedAmount * 100)) > 0.0000001;
-  const exceedsLimit = paymentLimit !== null && Math.round(paymentAmountNum * 100) > Math.round(paymentLimit.maximumCashAmount * 100);
+  const exceedsLimit =
+    paymentLimit !== null &&
+    Math.round(paymentAmountNum * 100) >
+      Math.round(paymentLimit.maximumCashAmount * 100);
   const amountError = invalidAmount
     ? "Enter a non-negative amount with at most two decimal places."
-    : exceedsLimit ? `Payment exceeds the remaining payable amount. Maximum cash payment is ${formatCurrency(paymentLimit.maximumCashAmount)}.` : null;
-  const shortfall = Math.max(0, (paymentLimit?.weeklyPaymentTarget ?? 0) - paymentAmountNum);
-  const canUseSavings = shortfall > 0 && availableSavings > 0;
+    : exceedsLimit
+      ? `Payment exceeds the remaining payable amount. Maximum cash payment is ${formatCurrency(paymentLimit.maximumCashAmount)}.`
+      : null;
+  const depositError =
+    !Number.isFinite(parsedSavingsDeposit) ||
+    parsedSavingsDeposit < 0 ||
+    Math.abs(
+      parsedSavingsDeposit * 100 - Math.round(parsedSavingsDeposit * 100),
+    ) > 0.0000001
+      ? "Enter a non-negative savings deposit with at most two decimal places."
+      : null;
+  const shortfall = Math.max(
+    0,
+    (paymentLimit?.weeklyPaymentTarget ?? 0) - paymentAmountNum,
+  );
+  const hasEnteredPaymentAmount = paymentAmount.trim() !== "" && !invalidAmount;
+  const canUseSavings =
+    hasEnteredPaymentAmount && shortfall > 0 && availableSavings > 0;
   const savingsToApply = useSavings
     ? Math.min(shortfall, Math.max(availableSavings, 0))
     : 0;
   const isSubmitDisabled =
     processing ||
-    !paymentLimit || paymentLimit.loanId !== activeLoanId ||
-    paymentLimit.maximumCashAmount <= 0 || Boolean(amountError) ||
+    !paymentLimit ||
+    paymentLimit.loanId !== activeLoanId ||
+    paymentLimit.maximumCashAmount <= 0 ||
+    Boolean(amountError) ||
+    Boolean(depositError) ||
     activeLoans.length !== 1 ||
     (!useSavings && paymentAmountNum <= 0) ||
     (useSavings && (shortfall <= 0 || availableSavings <= 0));
@@ -252,18 +348,30 @@ export function PaymentDialog({
 
       <DialogContent sx={{ p: { xs: 2, sm: 2.5 }, overflowY: "auto" }}>
         {open && activeLoanId && !paymentLimit && !limitError && (
-          <Alert severity="info" sx={{ mb: 2 }}>Loading current payment limit...</Alert>
+          <Alert severity="info" sx={{ mb: 2 }}>
+            Loading current payment limit...
+          </Alert>
         )}
         {limitError && (
-          <Alert severity="error" sx={{ mb: 2 }} action={<Button onClick={() => setLimitRequest((request) => request + 1)}>Retry</Button>}>
+          <Alert
+            severity="error"
+            sx={{ mb: 2 }}
+            action={
+              <Button onClick={() => setLimitRequest((request) => request + 1)}>
+                Retry
+              </Button>
+            }
+          >
             {limitError}
           </Alert>
         )}
         {paymentLimit && (
           <Alert severity="info" sx={{ mb: 2 }}>
-            Maximum cash payment: {formatCurrency(paymentLimit.maximumCashAmount)}.
-            {" "}Advance payments above the weekly installment are allowed up to this limit.
-            {paymentLimit.pendingAmount > 0 && ` Pending payments and their savings usage reserve ${formatCurrency(paymentLimit.pendingAmount)}.`}
+            Maximum cash payment:{" "}
+            {formatCurrency(paymentLimit.maximumCashAmount)}. Advance payments
+            above the weekly installment are allowed up to this limit.
+            {paymentLimit.pendingAmount > 0 &&
+              ` Pending payments and their savings usage reserve ${formatCurrency(paymentLimit.pendingAmount)}.`}
           </Alert>
         )}
         {error && (
@@ -422,15 +530,38 @@ export function PaymentDialog({
             type="number"
             value={paymentAmount}
             error={Boolean(amountError)}
-            inputProps={{ min: 0, step: "0.01", max: paymentLimit?.maximumCashAmount }}
+            inputProps={{
+              min: 0,
+              step: "0.01",
+              max: paymentLimit?.maximumCashAmount,
+            }}
             onChange={(e) => setPaymentAmount(e.target.value)}
             InputProps={{
-              startAdornment: (
-                <Typography sx={{ mr: 1, color: "#6b7280" }}>₱</Typography>
-              ),
+              startAdornment: <PesoAdornment />,
             }}
-            sx={{ mb: 2 }}
-            helperText={amountError ?? `Weekly payment: ${formatCurrency(weeklyPayment)}${paymentLimit ? ` · Maximum cash: ${formatCurrency(paymentLimit.maximumCashAmount)}` : ""}`}
+            sx={currencyFieldSx}
+            helperText={
+              amountError ??
+              `Weekly payment: ${formatCurrency(weeklyPayment)}${paymentLimit ? ` · Maximum cash: ${formatCurrency(paymentLimit.maximumCashAmount)}` : ""}`
+            }
+          />
+
+          <TextField
+            fullWidth
+            label="Deposit to Savings (Optional)"
+            type="number"
+            value={savingsDepositAmount}
+            error={Boolean(depositError)}
+            inputProps={{ min: 0, step: "0.01" }}
+            onChange={(event) => setSavingsDepositAmount(event.target.value)}
+            InputProps={{
+              startAdornment: <PesoAdornment />,
+            }}
+            sx={currencyFieldSx}
+            helperText={
+              depositError ??
+              "Optional cash to add to the member's savings balance."
+            }
           />
 
           {/* Savings Usage Option */}
@@ -477,7 +608,9 @@ export function PaymentDialog({
         </Box>
 
         {/* Payment Summary */}
-        {(paymentAmountNum > 0 || (useSavings && savingsToApply > 0)) && (
+        {(paymentAmountNum > 0 ||
+          savingsDepositAmountNum > 0 ||
+          (useSavings && savingsToApply > 0)) && (
           <Card
             elevation={0}
             sx={{ backgroundColor: "#f8fafc", border: "1px solid #e2e8f0" }}
@@ -489,16 +622,24 @@ export function PaymentDialog({
               <Grid container spacing={2}>
                 <Grid item xs={6}>
                   <Typography variant="body2" color="text.secondary">
-                    Cash Payment:
+                    Loan Payment:
                   </Typography>
                   <Typography variant="h6" sx={{ fontWeight: 600 }}>
                     {formatCurrency(Math.max(paymentAmountNum, 0))}
                   </Typography>
                 </Grid>
+                <Grid item xs={6}>
+                  <Typography variant="body2" color="text.secondary">
+                    Savings Deposit:
+                  </Typography>
+                  <Typography variant="h6" sx={{ fontWeight: 600 }}>
+                    {formatCurrency(Math.max(savingsDepositAmountNum, 0))}
+                  </Typography>
+                </Grid>
                 {useSavings && (
                   <Grid item xs={6}>
                     <Typography variant="body2" color="text.secondary">
-                      From Savings:
+                      Savings Debit:
                     </Typography>
                     <Typography
                       variant="h6"
@@ -511,7 +652,7 @@ export function PaymentDialog({
                 <Grid item xs={12}>
                   <Divider sx={{ my: 1 }} />
                   <Typography variant="body2" color="text.secondary">
-                    Total Payment:
+                    Total Cash Received:
                   </Typography>
                   <Typography
                     variant="h5"
@@ -519,7 +660,7 @@ export function PaymentDialog({
                   >
                     {formatCurrency(
                       Math.max(paymentAmountNum, 0) +
-                        (useSavings ? savingsToApply : 0),
+                        Math.max(savingsDepositAmountNum, 0),
                     )}
                   </Typography>
                 </Grid>

@@ -34,13 +34,16 @@ import {
 import { getFinancialBusinessDate } from '../common/financial-business-date';
 import {
   repaymentSavingsDebitIdempotencyKey,
+  repaymentSavingsDepositIdempotencyKey,
+  repaymentSavingsDepositReversalIdempotencyKey,
   repaymentSavingsReversalIdempotencyKey,
   SAVINGS_REFERENCE_TYPE,
 } from '../savings/savings-ledger.utils';
 import { LoanChargesService } from '../loans/loan-charges.service';
 import { randomUUID } from 'node:crypto';
-import { money } from '../common/money';
+import { money, moneyNumber } from '../common/money';
 import { calculatePaymentLimit } from './payment-limit';
+import { SavingsService } from '../savings/savings.service';
 
 class PaymentLimitProjection extends Error {
   constructor(readonly loan: Loan) {
@@ -109,6 +112,7 @@ export class RepaymentsService implements OnModuleInit {
     private readonly collectionBatchRepo: Repository<CollectionBatch>,
     private readonly loansService: LoansService,
     private readonly loanChargesService: LoanChargesService,
+    private readonly savingsService: SavingsService,
   ) {}
 
   async onModuleInit(): Promise<void> {
@@ -292,6 +296,7 @@ export class RepaymentsService implements OnModuleInit {
       collectionDate?: string;
       notes?: string;
       useSavings?: boolean;
+      savingsDepositAmount?: number;
     },
     actor?: { userId?: string; role?: string },
   ) {
@@ -303,6 +308,7 @@ export class RepaymentsService implements OnModuleInit {
       collectionDate,
       notes,
       useSavings = false,
+      savingsDepositAmount = 0,
     } = body;
 
     if (
@@ -314,6 +320,7 @@ export class RepaymentsService implements OnModuleInit {
     }
 
     const numericAmount = Number(amount);
+    const numericSavingsDeposit = Number(savingsDepositAmount);
     if (!money(numericAmount).eq(numericAmount)) {
       throw new BadRequestException(
         'Payment amount must use at most two decimal places',
@@ -323,6 +330,16 @@ export class RepaymentsService implements OnModuleInit {
       throw new BadRequestException('Amount must be >= 0');
     }
 
+    if (!Number.isFinite(numericSavingsDeposit) || numericSavingsDeposit < 0) {
+      throw new BadRequestException(
+        'Savings deposit amount must be a non-negative number',
+      );
+    }
+    if (!money(numericSavingsDeposit).eq(numericSavingsDeposit)) {
+      throw new BadRequestException(
+        'Savings deposit amount must use at most two decimal places',
+      );
+    }
     if (numericAmount === 0 && !useSavings) {
       throw new BadRequestException(
         'Amount must be > 0 when not using savings to cover the payment',
@@ -424,6 +441,7 @@ export class RepaymentsService implements OnModuleInit {
         member,
         center,
         amount: numericAmount,
+        savingsDepositAmount: numericSavingsDeposit,
         notes,
         paymentDate: collectionDateString,
         collectionDate: collectionDateString,
@@ -580,6 +598,7 @@ export class RepaymentsService implements OnModuleInit {
       member: sourceRepayment.member,
       center: sourceRepayment.center,
       amount: Number(sourceRepayment.amount),
+      savingsDepositAmount: 0,
       notes:
         reason && reason.length > 0
           ? reason
@@ -1442,7 +1461,14 @@ export class RepaymentsService implements OnModuleInit {
     if (!member) {
       throw new NotFoundException('Member not found');
     }
-
+    const savingsDepositAmount = Number(repayment.savingsDepositAmount || 0);
+    if (
+      !Number.isFinite(savingsDepositAmount) ||
+      savingsDepositAmount < 0 ||
+      !money(savingsDepositAmount).eq(savingsDepositAmount)
+    ) {
+      throw new BadRequestException('Savings deposit amount is invalid');
+    }
     const appliedDate =
       repayment.collectionDate ??
       this.normalizeCollectionDate(repayment.createdAt.toISOString());
@@ -1518,6 +1544,18 @@ export class RepaymentsService implements OnModuleInit {
       manager,
     );
 
+    if (savingsDepositAmount > 0) {
+      await this.savingsService.depositForApprovedRepayment({
+        manager,
+        member,
+        loan: targetLoan,
+        amount: savingsDepositAmount,
+        repaymentId: repayment.id,
+        businessDate,
+        actorId,
+      });
+    }
+
     const approved = await this.markRepaymentApproved(
       repayment,
       actorId,
@@ -1590,6 +1628,64 @@ export class RepaymentsService implements OnModuleInit {
     const originalAllocations = await allocationRepository.find({
       where: { repaymentId: original.id },
     });
+    const [originalSavingsDeposit, originalSavingsDebit] = await Promise.all([
+      savingsRepository.findOne({
+        where: {
+          eventType: SavingsEventType.REPAYMENT_DEPOSIT,
+          idempotencyKey: repaymentSavingsDepositIdempotencyKey(original.id),
+        },
+      }),
+      savingsRepository.findOne({
+        where: {
+          eventType: SavingsEventType.REPAYMENT_DEBIT,
+          idempotencyKey: repaymentSavingsDebitIdempotencyKey(original.id),
+        },
+      }),
+    ]);
+    const persistedDepositAmount = Number(original.savingsDepositAmount || 0);
+    if (persistedDepositAmount > 0 && !originalSavingsDeposit) {
+      throw new BadRequestException(
+        'Repayment savings deposit ledger entry is missing',
+      );
+    }
+    const rawSavingsDepositAmount = Number(originalSavingsDeposit?.amount || 0);
+    if (
+      originalSavingsDeposit &&
+      (!Number.isFinite(rawSavingsDepositAmount) ||
+        rawSavingsDepositAmount <= 0 ||
+        !money(rawSavingsDepositAmount).eq(rawSavingsDepositAmount) ||
+        !money(rawSavingsDepositAmount).eq(persistedDepositAmount))
+    ) {
+      throw new BadRequestException(
+        'Repayment savings deposit does not match its ledger entry',
+      );
+    }
+    const savingsDepositAmount = moneyNumber(rawSavingsDepositAmount);
+    const rawSavingsDebitAmount = Number(originalSavingsDebit?.amount || 0);
+    if (
+      originalSavingsDebit &&
+      (!Number.isFinite(rawSavingsDebitAmount) ||
+        rawSavingsDebitAmount >= 0 ||
+        !money(rawSavingsDebitAmount).eq(rawSavingsDebitAmount))
+    ) {
+      throw new BadRequestException(
+        'Repayment savings debit ledger entry is invalid',
+      );
+    }
+    const ledgerSavingsDebitAmount = originalSavingsDebit
+      ? moneyNumber(money(rawSavingsDebitAmount).abs())
+      : null;
+    if (
+      savingsDepositAmount > 0 &&
+      original.useSavings &&
+      !originalSavingsDebit
+    ) {
+      throw new BadRequestException(
+        'Repayment savings debit ledger entry is missing',
+      );
+    }
+
+    const currentSavings = moneyNumber(loan.savings || 0);
     const chargeReversal =
       await this.loanChargesService.reversePaymentAllocation(
         loan,
@@ -1606,20 +1702,37 @@ export class RepaymentsService implements OnModuleInit {
       : this.loanChargesService.isEligible(loan)
         ? 0
         : Number(original.amount || 0);
-    const savingsUsed =
-      originalAllocations.reduce(
-        (sum, allocation) => sum + Number(allocation.savingsPortion || 0),
-        0,
-      ) + chargeReversal.savingsReversed;
-    const originalSavingsDebit =
-      savingsUsed > 0
-        ? await savingsRepository.findOne({
-            where: {
-              eventType: SavingsEventType.REPAYMENT_DEBIT,
-              idempotencyKey: repaymentSavingsDebitIdempotencyKey(original.id),
-            },
-          })
-        : null;
+    const allocationSavingsUsed = moneyNumber(
+      money(
+        originalAllocations.reduce(
+          (sum, allocation) => sum + Number(allocation.savingsPortion || 0),
+          0,
+        ),
+      ).add(chargeReversal.savingsReversed),
+    );
+    if (
+      ledgerSavingsDebitAmount !== null &&
+      !money(ledgerSavingsDebitAmount).eq(allocationSavingsUsed)
+    ) {
+      throw new BadRequestException(
+        'Repayment savings debit does not match its allocation provenance',
+      );
+    }
+    if (
+      savingsDepositAmount > 0 &&
+      allocationSavingsUsed > 0 &&
+      !originalSavingsDebit
+    ) {
+      throw new BadRequestException(
+        'Repayment savings debit ledger entry is missing',
+      );
+    }
+    const savingsUsed = ledgerSavingsDebitAmount ?? allocationSavingsUsed;
+    if (money(currentSavings).add(savingsUsed).lt(savingsDepositAmount)) {
+      throw new BadRequestException(
+        'Repayment savings changes can no longer be reversed because the resulting balance would be negative',
+      );
+    }
     // Pre-ledger debit rows have no deterministic repayment provenance. Leave
     // reversalOfId null for those rows instead of fabricating a historical link.
 
@@ -1627,6 +1740,54 @@ export class RepaymentsService implements OnModuleInit {
       reversal.collectionDate ??
         this.normalizeCollectionDate(reversal.createdAt.toISOString()),
     );
+
+    const savingsBalanceBefore = currentSavings;
+    const savingsBalanceAfterDebitReversal = moneyNumber(
+      money(savingsBalanceBefore).add(savingsUsed),
+    );
+    const savingsBalanceAfter = moneyNumber(
+      money(savingsBalanceAfterDebitReversal).sub(savingsDepositAmount),
+    );
+
+    if (savingsUsed > 0) {
+      const savingsEntry = savingsRepository.create({
+        borrower: member,
+        loan,
+        amount: moneyNumber(savingsUsed),
+        remarks: `Reversal credit for repayment ${original.id}`,
+        eventType: SavingsEventType.REPAYMENT_REVERSAL_CREDIT,
+        balanceBefore: savingsBalanceBefore,
+        balanceAfter: savingsBalanceAfterDebitReversal,
+        businessDate,
+        referenceType: SAVINGS_REFERENCE_TYPE.REPAYMENT_REVERSAL,
+        referenceId: reversal.id,
+        idempotencyKey: repaymentSavingsReversalIdempotencyKey(reversal.id),
+        performedById: actorId ?? null,
+        reversalOfId: originalSavingsDebit?.id ?? null,
+      });
+      await savingsRepository.save(savingsEntry);
+    }
+
+    if (originalSavingsDeposit && savingsDepositAmount > 0) {
+      const depositReversalEntry = savingsRepository.create({
+        borrower: member,
+        loan,
+        amount: -savingsDepositAmount,
+        remarks: `Savings deposit reversal for repayment ${original.id}`,
+        eventType: SavingsEventType.REPAYMENT_DEPOSIT_REVERSAL,
+        balanceBefore: savingsBalanceAfterDebitReversal,
+        balanceAfter: savingsBalanceAfter,
+        businessDate,
+        referenceType: SAVINGS_REFERENCE_TYPE.REPAYMENT_REVERSAL,
+        referenceId: reversal.id,
+        idempotencyKey: repaymentSavingsDepositReversalIdempotencyKey(
+          reversal.id,
+        ),
+        performedById: actorId ?? null,
+        reversalOfId: originalSavingsDeposit.id,
+      });
+      await savingsRepository.save(depositReversalEntry);
+    }
 
     if (originalAllocations.length > 0) {
       const rollbackByScheduleId = new Map<string, number>();
@@ -1674,10 +1835,6 @@ export class RepaymentsService implements OnModuleInit {
     loan.balance = Number(
       Math.max(0, Number(loan.totalAmount || 0) - updatedAmountPaid).toFixed(2),
     );
-    const savingsBalanceBefore = Number(loan.savings || 0);
-    const savingsBalanceAfter = Number(
-      (savingsBalanceBefore + Number(savingsUsed || 0)).toFixed(2),
-    );
     loan.savings = savingsBalanceAfter;
     const chargeOutstanding = this.loanChargesService.getOutstanding(loan);
     if (loan.balance === 0 && chargeOutstanding.totalOutstanding === 0) {
@@ -1689,25 +1846,6 @@ export class RepaymentsService implements OnModuleInit {
       loan.status = 'active';
     }
     await manager.getRepository(Loan).save(loan);
-
-    if (savingsUsed > 0) {
-      const savingsEntry = savingsRepository.create({
-        borrower: member,
-        loan,
-        amount: Number(savingsUsed.toFixed(2)),
-        remarks: `Reversal credit for repayment ${original.id}`,
-        eventType: SavingsEventType.REPAYMENT_REVERSAL_CREDIT,
-        balanceBefore: savingsBalanceBefore,
-        balanceAfter: savingsBalanceAfter,
-        businessDate,
-        referenceType: SAVINGS_REFERENCE_TYPE.REPAYMENT_REVERSAL,
-        referenceId: reversal.id,
-        idempotencyKey: repaymentSavingsReversalIdempotencyKey(reversal.id),
-        performedById: actorId ?? null,
-        reversalOfId: originalSavingsDebit?.id ?? null,
-      });
-      await savingsRepository.save(savingsEntry);
-    }
 
     await this.reverseCollectionEntry(
       {

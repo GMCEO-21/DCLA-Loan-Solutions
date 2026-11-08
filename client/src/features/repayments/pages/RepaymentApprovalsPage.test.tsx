@@ -1,4 +1,10 @@
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import {
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import { ThemeProvider } from "@mui/material";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { theme } from "../../../theme/theme";
@@ -112,9 +118,12 @@ describe("RepaymentApprovalsPage", () => {
     });
     actions.rejectCollection.mockResolvedValue(undefined);
     repaymentsServiceMock.getPendingForCollection.mockResolvedValue([
-      paymentPosting, reversalPosting,
+      paymentPosting,
+      reversalPosting,
     ]);
-    repaymentsServiceMock.getAllocationPreview.mockResolvedValue(paymentPreview);
+    repaymentsServiceMock.getAllocationPreview.mockResolvedValue(
+      paymentPreview,
+    );
     useRepaymentApprovalsMock.mockReturnValue(defaultState);
   });
 
@@ -158,7 +167,9 @@ describe("RepaymentApprovalsPage", () => {
     expect(within(dialog).getByText(/North Center/)).toBeInTheDocument();
     await within(dialog).findByText("Maria Cruz");
     await waitFor(() =>
-      expect(within(dialog).getByRole("button", { name: "Approve Collection" })).toBeEnabled(),
+      expect(
+        within(dialog).getByRole("button", { name: "Approve Collection" }),
+      ).toBeEnabled(),
     );
     fireEvent.click(
       within(dialog).getByRole("button", { name: "Approve Collection" }),
@@ -174,11 +185,59 @@ describe("RepaymentApprovalsPage", () => {
     ).toBeInTheDocument();
   });
 
+  it("allows manager approval when a posting debits and deposits savings", async () => {
+    repaymentsServiceMock.getPendingForCollection.mockResolvedValue([
+      {
+        ...paymentPosting,
+        amount: 1000,
+        useSavings: true,
+        savingsDepositAmount: 200,
+      },
+      reversalPosting,
+    ]);
+    repaymentsServiceMock.getAllocationPreview.mockResolvedValue({
+      ...paymentPreview,
+      allocation: {
+        ...paymentPreview.allocation,
+        cashReceived: 1000,
+        savingsUsed: 500,
+        totalApplied: 1500,
+        contractual: {
+          amount: 1500,
+          cashPortion: 1000,
+          savingsPortion: 500,
+        },
+      },
+    });
+    renderPage();
+
+    fireEvent.click(screen.getByRole("button", { name: "Approve" }));
+    const dialog = screen.getByRole("dialog", { name: "Approve collection" });
+    const borrower = await within(dialog).findByText("Maria Cruz");
+    const row = borrower.closest("tr");
+
+    expect(row).not.toBeNull();
+    expect(
+      within(dialog).getByRole("columnheader", { name: "Savings Debit" }),
+    ).toBeInTheDocument();
+    expect(within(row!).getByText("\u20B1200.00")).toBeInTheDocument();
+    expect(within(row!).getByText("\u20B11,200.00")).toBeInTheDocument();
+    expect(within(row!).getByText("\u20B1500.00")).toBeInTheDocument();
+    await waitFor(() =>
+      expect(
+        within(dialog).getByRole("button", { name: "Approve Collection" }),
+      ).toBeEnabled(),
+    );
+  });
+
   it("shows the server-calculated charge allocation before approval", async () => {
     repaymentsServiceMock.getPendingForCollection.mockResolvedValue([
       {
         ...paymentPosting,
-        loan: { ...paymentPosting.loan, id: "12345678-0000-4000-8000-000000000001" },
+        loan: {
+          ...paymentPosting.loan,
+          id: "12345678-0000-4000-8000-000000000001",
+        },
       },
       reversalPosting,
     ]);
@@ -201,7 +260,9 @@ describe("RepaymentApprovalsPage", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Approve" }));
     const dialog = screen.getByRole("dialog", { name: "Approve collection" });
-    await waitFor(() => expect(within(dialog).getByText("₱430.00")).toBeInTheDocument());
+    await waitFor(() =>
+      expect(within(dialog).getByText("₱430.00")).toBeInTheDocument(),
+    );
     const borrowerCell = within(dialog).getByText("Maria Cruz");
     const allocationRow = borrowerCell.closest("tr");
 
@@ -209,11 +270,15 @@ describe("RepaymentApprovalsPage", () => {
       "repayment-1",
     );
     expect(allocationRow).not.toBeNull();
-    expect(within(allocationRow!).getByText("\u20B1100.00")).toBeInTheDocument();
+    expect(
+      within(allocationRow!).getByText("\u20B1100.00"),
+    ).toBeInTheDocument();
     expect(within(allocationRow!).getByText("\u20B120.00")).toBeInTheDocument();
-    expect(within(allocationRow!).getByText("\u20B1430.00")).toBeInTheDocument();
+    expect(
+      within(allocationRow!).getByText("\u20B1430.00"),
+    ).toBeInTheDocument();
     expect(within(allocationRow!).getByText("\u20B150.00")).toBeInTheDocument();
-    expect(within(allocationRow!).getByText("₱1,500.00")).toBeInTheDocument();
+    expect(within(allocationRow!).getAllByText("₱1,500.00")).toHaveLength(2);
   });
 
   it("shows borrower names and posted amounts for payments and reversals before approval", async () => {
@@ -222,88 +287,155 @@ describe("RepaymentApprovalsPage", () => {
     const dialog = screen.getByRole("dialog", { name: "Approve collection" });
     const borrower = await within(dialog).findByText("Maria Cruz");
     const reversal = within(dialog).getByText("Ana Reyes");
-    expect(within(borrower.closest("tr")!).getByText("Payment")).toBeInTheDocument();
-    expect(within(borrower.closest("tr")!).getAllByText("₱1,500.00")).toHaveLength(2);
-    expect(within(reversal.closest("tr")!).getByText("Reversal")).toBeInTheDocument();
-    expect(within(reversal.closest("tr")!).getByText("₱500.00")).toBeInTheDocument();
-    expect(within(dialog).getByText("Posting ref: repayment-1")).toBeInTheDocument();
-    expect(within(dialog).getByText("Posting ref: reversal-1")).toBeInTheDocument();
-    await waitFor(() => expect(within(dialog).getByRole("button", { name: "Approve Collection" })).toBeEnabled());
-    expect(repaymentsServiceMock.getAllocationPreview).not.toHaveBeenCalledWith("reversal-1");
+    expect(
+      within(borrower.closest("tr")!).getByText("Payment"),
+    ).toBeInTheDocument();
+    expect(
+      within(borrower.closest("tr")!).getAllByText("₱1,500.00"),
+    ).toHaveLength(3);
+    expect(
+      within(reversal.closest("tr")!).getByText("Reversal"),
+    ).toBeInTheDocument();
+    expect(
+      within(reversal.closest("tr")!).getAllByText("₱500.00"),
+    ).toHaveLength(2);
+    expect(
+      within(dialog).getByText("Posting ref: repayment-1"),
+    ).toBeInTheDocument();
+    expect(
+      within(dialog).getByText("Posting ref: reversal-1"),
+    ).toBeInTheDocument();
+    await waitFor(() =>
+      expect(
+        within(dialog).getByRole("button", { name: "Approve Collection" }),
+      ).toBeEnabled(),
+    );
+    expect(repaymentsServiceMock.getAllocationPreview).not.toHaveBeenCalledWith(
+      "reversal-1",
+    );
     expect(actions.approveCollection).not.toHaveBeenCalled();
   });
 
   it("flags a payment on a paid loan and blocks approval instead of showing a misleading allocation", async () => {
     repaymentsServiceMock.getPendingForCollection.mockResolvedValue([
-      { ...paymentPosting, amount: 450, loan: { ...paymentPosting.loan, status: "paid", balance: "0.00" } },
+      {
+        ...paymentPosting,
+        amount: 450,
+        loan: { ...paymentPosting.loan, status: "paid", balance: "0.00" },
+      },
       reversalPosting,
     ]);
     renderPage();
     fireEvent.click(screen.getByRole("button", { name: "Approve" }));
     const dialog = screen.getByRole("dialog", { name: "Approve collection" });
-    expect(await within(dialog).findByText(/Payment is attached to a paid loan/)).toBeInTheDocument();
+    expect(
+      await within(dialog).findByText(/Payment is attached to a paid loan/),
+    ).toBeInTheDocument();
     expect(within(dialog).getByText("Maria Cruz")).toBeInTheDocument();
-    expect(within(dialog).getByText("₱450.00")).toBeInTheDocument();
-    expect(within(dialog).getByRole("button", { name: "Approve Collection" })).toBeDisabled();
+    expect(within(dialog).getAllByText("₱450.00")).toHaveLength(2);
+    expect(
+      within(dialog).getByRole("button", { name: "Approve Collection" }),
+    ).toBeDisabled();
     expect(repaymentsServiceMock.getAllocationPreview).not.toHaveBeenCalled();
     expect(actions.approveCollection).not.toHaveBeenCalled();
   });
 
   it("retains names and blocks approval when an allocation request fails", async () => {
-    repaymentsServiceMock.getAllocationPreview.mockRejectedValue(new Error("Preview unavailable"));
+    repaymentsServiceMock.getAllocationPreview.mockRejectedValue(
+      new Error("Preview unavailable"),
+    );
     renderPage();
     fireEvent.click(screen.getByRole("button", { name: "Approve" }));
     const dialog = screen.getByRole("dialog", { name: "Approve collection" });
-    expect(await within(dialog).findByText(/Allocation unavailable: Preview unavailable/)).toBeInTheDocument();
+    expect(
+      await within(dialog).findByText(
+        /Allocation unavailable: Preview unavailable/,
+      ),
+    ).toBeInTheDocument();
     expect(within(dialog).getByText("Maria Cruz")).toBeInTheDocument();
     expect(within(dialog).getByText("Ana Reyes")).toBeInTheDocument();
-    expect(within(dialog).getByRole("button", { name: "Approve Collection" })).toBeDisabled();
+    expect(
+      within(dialog).getByRole("button", { name: "Approve Collection" }),
+    ).toBeDisabled();
   });
 
   it("blocks approval when the posting list cannot be loaded", async () => {
-    repaymentsServiceMock.getPendingForCollection.mockRejectedValue(new Error("Postings unavailable"));
+    repaymentsServiceMock.getPendingForCollection.mockRejectedValue(
+      new Error("Postings unavailable"),
+    );
     renderPage();
     fireEvent.click(screen.getByRole("button", { name: "Approve" }));
     const dialog = screen.getByRole("dialog", { name: "Approve collection" });
-    expect(await within(dialog).findByText("Postings unavailable")).toBeInTheDocument();
-    expect(within(dialog).getByRole("button", { name: "Approve Collection" })).toBeDisabled();
+    expect(
+      await within(dialog).findByText("Postings unavailable"),
+    ).toBeInTheDocument();
+    expect(
+      within(dialog).getByRole("button", { name: "Approve Collection" }),
+    ).toBeDisabled();
   });
 
   it("blocks an allocation response that belongs to another posting", async () => {
-    repaymentsServiceMock.getAllocationPreview.mockResolvedValue({ ...paymentPreview, repaymentId: "different-posting" });
+    repaymentsServiceMock.getAllocationPreview.mockResolvedValue({
+      ...paymentPreview,
+      repaymentId: "different-posting",
+    });
     renderPage();
     fireEvent.click(screen.getByRole("button", { name: "Approve" }));
     const dialog = screen.getByRole("dialog", { name: "Approve collection" });
-    expect(await within(dialog).findByText(/Allocation does not match this posting/)).toBeInTheDocument();
-    expect(within(dialog).getByRole("button", { name: "Approve Collection" })).toBeDisabled();
+    expect(
+      await within(dialog).findByText(/Allocation does not match this posting/),
+    ).toBeInTheDocument();
+    expect(
+      within(dialog).getByRole("button", { name: "Approve Collection" }),
+    ).toBeDisabled();
   });
 
   it("ignores a slow result from a closed review when another collection is opened", async () => {
-    let resolveOld: (value: typeof paymentPosting[]) => void = () => {};
+    let resolveOld: (value: (typeof paymentPosting)[]) => void = () => {};
     repaymentsServiceMock.getPendingForCollection.mockImplementationOnce(
-      () => new Promise((resolve) => { resolveOld = resolve; }),
+      () =>
+        new Promise((resolve) => {
+          resolveOld = resolve;
+        }),
     );
     renderPage();
     fireEvent.click(screen.getByRole("button", { name: "Approve" }));
     let dialog = screen.getByRole("dialog", { name: "Approve collection" });
     fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
-    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    await waitFor(() =>
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument(),
+    );
     fireEvent.click(screen.getByRole("button", { name: "Approve" }));
     dialog = screen.getByRole("dialog", { name: "Approve collection" });
     await within(dialog).findByText("Maria Cruz");
-    resolveOld([{ ...paymentPosting, member: { id: "old-member", firstName: "Old", lastName: "Result" } }]);
-    await waitFor(() => expect(within(dialog).getByRole("button", { name: "Approve Collection" })).toBeEnabled());
+    resolveOld([
+      {
+        ...paymentPosting,
+        member: { id: "old-member", firstName: "Old", lastName: "Result" },
+      },
+    ]);
+    await waitFor(() =>
+      expect(
+        within(dialog).getByRole("button", { name: "Approve Collection" }),
+      ).toBeEnabled(),
+    );
     expect(within(dialog).queryByText("Old Result")).not.toBeInTheDocument();
     expect(within(dialog).getByText("Maria Cruz")).toBeInTheDocument();
   });
 
   it("requires refresh when the displayed collection no longer matches the pending list", async () => {
-    repaymentsServiceMock.getPendingForCollection.mockResolvedValue([paymentPosting]);
+    repaymentsServiceMock.getPendingForCollection.mockResolvedValue([
+      paymentPosting,
+    ]);
     renderPage();
     fireEvent.click(screen.getByRole("button", { name: "Approve" }));
     const dialog = screen.getByRole("dialog", { name: "Approve collection" });
-    expect(await within(dialog).findByText(/Pending postings have changed/)).toBeInTheDocument();
-    expect(within(dialog).getByRole("button", { name: "Approve Collection" })).toBeDisabled();
+    expect(
+      await within(dialog).findByText(/Pending postings have changed/),
+    ).toBeInTheDocument();
+    expect(
+      within(dialog).getByRole("button", { name: "Approve Collection" }),
+    ).toBeDisabled();
   });
 
   it("does not approve an empty list and offers a named posting export for a loaded list", async () => {
@@ -312,27 +444,42 @@ describe("RepaymentApprovalsPage", () => {
     fireEvent.click(screen.getByRole("button", { name: "Approve" }));
     let dialog = screen.getByRole("dialog", { name: "Approve collection" });
     await within(dialog).findByText(/No pending postings in this collection/);
-    expect(within(dialog).getByRole("button", { name: "Approve Collection" })).toBeDisabled();
+    expect(
+      within(dialog).getByRole("button", { name: "Approve Collection" }),
+    ).toBeDisabled();
     fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
-    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    await waitFor(() =>
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument(),
+    );
     fireEvent.click(screen.getByRole("button", { name: "Approve" }));
     dialog = screen.getByRole("dialog", { name: "Approve collection" });
-    const download = await within(dialog).findByRole("button", { name: "Download posting list" });
+    const download = await within(dialog).findByRole("button", {
+      name: "Download posting list",
+    });
     await waitFor(() => expect(download).toBeEnabled());
     fireEvent.click(download);
-    expect(saveAsMock).toHaveBeenCalledWith(expect.any(Blob), "pending-postings-2026-09-07-center-1.csv");
+    expect(saveAsMock).toHaveBeenCalledWith(
+      expect.any(Blob),
+      "pending-postings-2026-09-07-center-1.csv",
+    );
     expect(actions.approveCollection).not.toHaveBeenCalled();
   });
 
   it("refreshes pending collections after an approval error that may have partially processed entries", async () => {
-    actions.approveCollection.mockRejectedValue(new Error("Cannot pay a non-active loan"));
+    actions.approveCollection.mockRejectedValue(
+      new Error("Cannot pay a non-active loan"),
+    );
     renderPage();
     fireEvent.click(screen.getByRole("button", { name: "Approve" }));
     const dialog = screen.getByRole("dialog", { name: "Approve collection" });
-    const confirm = within(dialog).getByRole("button", { name: "Approve Collection" });
+    const confirm = within(dialog).getByRole("button", {
+      name: "Approve Collection",
+    });
     await waitFor(() => expect(confirm).toBeEnabled());
     fireEvent.click(confirm);
-    expect(await screen.findByText("Cannot pay a non-active loan")).toBeInTheDocument();
+    expect(
+      await screen.findByText("Cannot pay a non-active loan"),
+    ).toBeInTheDocument();
     expect(actions.refresh).toHaveBeenCalledOnce();
   });
 

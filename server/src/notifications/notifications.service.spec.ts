@@ -225,6 +225,48 @@ describe('NotificationsService', () => {
     expect(store).toHaveLength(1);
   });
 
+  it('builds repayment SMS data from persisted cash and savings ledger amounts', async () => {
+    const queryBuilder: any = {
+      innerJoin: jest.fn(() => queryBuilder),
+      select: jest.fn(() => queryBuilder),
+      addSelect: jest.fn(() => queryBuilder),
+      where: jest.fn(() => queryBuilder),
+      setParameters: jest.fn(() => queryBuilder),
+      getRawMany: jest.fn().mockResolvedValue([
+        {
+          repaymentId: '11111111-1111-4111-8111-111111111111',
+          status: 'approved',
+          operationType: 'payment',
+          amount: '1000.00',
+          savingsUsed: '500.00',
+          savingsDeposited: '250.00',
+          paymentDate: '2026-11-08',
+          collectionDate: '2026-11-08',
+          memberId: '22222222-2222-4222-8222-222222222222',
+          firstName: 'Test',
+          lastName: 'Member',
+          contactNumber: '09171234567',
+          loanId: '33333333-3333-4333-8333-333333333333',
+          loanBorrowerId: '22222222-2222-4222-8222-222222222222',
+        },
+      ]),
+    };
+    repository.createQueryBuilder.mockReturnValueOnce(queryBuilder);
+
+    const [result] = await (service as any).loadRepaymentCandidates([
+      '11111111-1111-4111-8111-111111111111',
+    ]);
+
+    expect(result.amount).toBe(1250);
+    expect(result.message).toContain('Cash Received: PHP1,250.00');
+    expect(result.message).toContain('Debit Savings: PHP500.00');
+    expect(result.message).toContain('Deposit Savings: PHP250.00');
+    expect(queryBuilder.setParameters).toHaveBeenCalledWith({
+      repaymentDebitEvent: 'repayment_debit',
+      repaymentDepositEvent: 'repayment_deposit',
+    });
+  });
+
   it('rejects a pending, rejected, reversal, or mismatched repayment', async () => {
     const item = candidate({
       eligible: false,

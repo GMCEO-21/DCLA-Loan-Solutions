@@ -19,6 +19,8 @@ export enum SavingsEventType {
   MANUAL_DEPOSIT = 'manual_deposit',
   MANUAL_WITHDRAWAL = 'manual_withdrawal',
   REPAYMENT_DEBIT = 'repayment_debit',
+  REPAYMENT_DEPOSIT = 'repayment_deposit',
+  REPAYMENT_DEPOSIT_REVERSAL = 'repayment_deposit_reversal',
   REPAYMENT_REVERSAL_CREDIT = 'repayment_reversal_credit',
 }
 

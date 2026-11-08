@@ -1,10 +1,21 @@
+import { ConfigService } from '@nestjs/config';
 import { DataSource, Repository } from 'typeorm';
 import { Center } from '../src/centers/entities/center.entity';
 import { Collection } from '../src/collections/entities/collection.entity';
 import { LoanWaiver } from '../src/loans/entities/loan-waiver.entity';
 import { Loan } from '../src/loans/loan.entity';
+import { LoanChargePolicyService } from '../src/loans/loan-charge-policy.service';
+import { LoanChargesService } from '../src/loans/loan-charges.service';
 import { LoansService } from '../src/loans/loans.service';
 import { Member } from '../src/members/entities/member.entity';
+import { SmsNotification } from '../src/notifications/entities/sms-notification.entity';
+import { NotificationsService } from '../src/notifications/notifications.service';
+import { UniSmsProvider } from '../src/notifications/providers/unisms.provider';
+import { SmsRecipientNormalizer } from '../src/notifications/sms-recipient-normalizer';
+import {
+  gsm7Length,
+  SmsTemplateService,
+} from '../src/notifications/sms-template.service';
 import { CollectionBatch } from '../src/repayments/entities/collection-batch.entity';
 import { LoanRepaymentAllocation } from '../src/repayments/entities/loan-repayment-allocation.entity';
 import { LoanRepaymentSchedule } from '../src/repayments/entities/loan-repayment-schedule.entity';
@@ -52,6 +63,7 @@ describeWithPostgres('Savings correctness against real PostgreSQL', () => {
     LoanRepaymentAllocation,
     Role,
     User,
+    SmsNotification,
   ];
   let adminDataSource: DataSource;
   let dataSource: DataSource;
@@ -65,6 +77,7 @@ describeWithPostgres('Savings correctness against real PostgreSQL', () => {
   let savingsHistoryService: SavingsHistoryService;
   let repaymentsService: RepaymentsService;
   let loansService: LoansService;
+  let notificationsService: NotificationsService;
 
   const table = (name: string) => `"${schema}"."${name}"`;
 
@@ -107,6 +120,26 @@ describeWithPostgres('Savings correctness against real PostgreSQL', () => {
     scheduleRepository = dataSource.getRepository(LoanRepaymentSchedule);
     collectionRepository = dataSource.getRepository(Collection);
 
+    const loanChargePolicyService = {
+      resolveEnrollment: jest.fn().mockReturnValue(null),
+      isEligible: jest.fn().mockReturnValue(false),
+    } as unknown as LoanChargePolicyService;
+    const loanChargesService = {
+      postDueChargesForLoan: jest.fn().mockResolvedValue(undefined),
+      reversePaymentAllocation: jest.fn().mockResolvedValue({
+        penaltyReversed: 0,
+        pastDueInterestReversed: 0,
+        cashReversed: 0,
+        savingsReversed: 0,
+        totalReversed: 0,
+      }),
+      getOutstanding: jest.fn().mockReturnValue({
+        penaltyOutstanding: 0,
+        pastDueInterestOutstanding: 0,
+        totalOutstanding: 0,
+      }),
+      isEligible: jest.fn().mockReturnValue(false),
+    } as unknown as LoanChargesService;
     loansService = new LoansService(
       loanRepository,
       dataSource.getRepository(Member),
@@ -114,6 +147,8 @@ describeWithPostgres('Savings correctness against real PostgreSQL', () => {
       savingsRepository,
       scheduleRepository,
       dataSource.getRepository(LoanWaiver),
+      loanChargePolicyService,
+      loanChargesService,
     );
     savingsService = new SavingsService(
       savingsRepository,
@@ -136,6 +171,15 @@ describeWithPostgres('Savings correctness against real PostgreSQL', () => {
       savingsRepository,
       dataSource.getRepository(CollectionBatch),
       loansService,
+      loanChargesService,
+      savingsService,
+    );
+    notificationsService = new NotificationsService(
+      dataSource,
+      new ConfigService({ SMS_ENABLED: 'true' }),
+      new SmsRecipientNormalizer(),
+      new SmsTemplateService(),
+      {} as UniSmsProvider,
     );
   }, 90_000);
 
@@ -244,17 +288,23 @@ describeWithPostgres('Savings correctness against real PostgreSQL', () => {
 
   async function createPendingPayment(
     fixture: Awaited<ReturnType<typeof createFixture>>,
+    input: {
+      amount?: number;
+      savingsDepositAmount?: number;
+      useSavings?: boolean;
+    } = {},
   ) {
     return repaymentRepository.save(
       repaymentRepository.create({
         loan: fixture.loan,
         member: fixture.member,
         center: fixture.center,
-        amount: 0,
+        amount: input.amount ?? 0,
+        savingsDepositAmount: input.savingsDepositAmount ?? 0,
         notes: 'Savings repayment',
         collectionDate: '2026-09-02',
         paymentDate: '2026-09-02',
-        useSavings: true,
+        useSavings: input.useSavings ?? true,
         status: RepaymentStatus.PENDING,
         operationType: RepaymentOperationType.PAYMENT,
         relatedRepaymentId: null,
@@ -280,6 +330,7 @@ describeWithPostgres('Savings correctness against real PostgreSQL', () => {
         member: fixture.member,
         center: fixture.center,
         amount: Number(original.amount),
+        savingsDepositAmount: 0,
         notes: 'Concurrent reversal',
         collectionDate: '2026-09-02',
         paymentDate: null,
@@ -307,6 +358,290 @@ describeWithPostgres('Savings correctness against real PostgreSQL', () => {
     });
     return { loan, entries };
   }
+
+  async function createCombinedRepaymentFixture(savingsDepositAmount = 200) {
+    const fixture = await createFixture(1540);
+    Object.assign(fixture.loan, {
+      principalAmount: 6520,
+      totalAmount: 6520,
+      balance: 6520,
+      weeklyPaymentAmount: 1630,
+      netCashReleased: 6520,
+    });
+    await loanRepository.save(fixture.loan);
+    const payment = await createPendingPayment(fixture, {
+      amount: 1000,
+      savingsDepositAmount,
+      useSavings: true,
+    });
+    return { fixture, payment };
+  }
+
+  it('posts a combined savings debit and deposit with authoritative snapshots, collection totals, and SMS values', async () => {
+    const { fixture, payment } = await createCombinedRepaymentFixture();
+
+    await repaymentsService.approveRepayment(payment.id, fixture.actor.id);
+
+    const persisted = await persistedSavings(fixture.loan.id);
+    const debit = persisted.entries.find(
+      (entry) => entry.eventType === SavingsEventType.REPAYMENT_DEBIT,
+    );
+    const deposit = persisted.entries.find(
+      (entry) => entry.eventType === SavingsEventType.REPAYMENT_DEPOSIT,
+    );
+    const collection = await collectionRepository.findOneByOrFail({
+      memberId: fixture.member.id,
+      centerId: fixture.center.id,
+      collectionDate: '2026-09-02',
+    });
+    const sms = await notificationsService.requestRepaymentSms(
+      payment.id,
+      fixture.actor.id,
+    );
+    const notification = await dataSource
+      .getRepository(SmsNotification)
+      .findOneByOrFail({ repaymentId: payment.id });
+    const smsMessage = notification.message;
+
+    expect(Number(persisted.loan.savings)).toBe(1110);
+    expect(persisted.entries).toHaveLength(2);
+    expect(debit).toMatchObject({
+      amount: '-630.00',
+      balanceBefore: '1540.00',
+      balanceAfter: '910.00',
+      referenceId: payment.id,
+      idempotencyKey: `repayment:v1:${payment.id}:savings-debit`,
+      performedById: fixture.actor.id,
+    });
+    expect(deposit).toMatchObject({
+      amount: '200.00',
+      balanceBefore: '910.00',
+      balanceAfter: '1110.00',
+      referenceId: payment.id,
+      idempotencyKey: `repayment:v1:${payment.id}:savings-deposit`,
+      performedById: fixture.actor.id,
+    });
+    expect(Number(collection.paymentReceived)).toBe(1630);
+    expect(sms).toMatchObject({ eligible: true, amount: 1200 });
+    expect(smsMessage).toContain('Cash Received: PHP1,200.00');
+    expect(smsMessage).toContain('Debit Savings: PHP630.00');
+    expect(smsMessage).toContain('Deposit Savings: PHP200.00');
+    expect(gsm7Length(smsMessage)).toBeLessThanOrEqual(160);
+
+    await expect(
+      repaymentsService.approveRepayment(payment.id, fixture.actor.id),
+    ).rejects.toThrow('Only pending repayments can be approved');
+    expect(
+      await savingsRepository.countBy({
+        idempotencyKey: `repayment:v1:${payment.id}:savings-debit`,
+      }),
+    ).toBe(1);
+    expect(
+      await savingsRepository.countBy({
+        idempotencyKey: `repayment:v1:${payment.id}:savings-deposit`,
+      }),
+    ).toBe(1);
+  });
+
+  it('reverses a combined repayment credit-first and restores the starting balance exactly once', async () => {
+    const { fixture, payment } = await createCombinedRepaymentFixture();
+    await repaymentsService.approveRepayment(payment.id, fixture.actor.id);
+    const reversal = await createPendingReversal(payment, fixture);
+
+    await repaymentsService.approveRepayment(reversal.id, fixture.actor.id);
+
+    const persisted = await persistedSavings(fixture.loan.id);
+    const reversalCredit = persisted.entries.find(
+      (entry) => entry.eventType === SavingsEventType.REPAYMENT_REVERSAL_CREDIT,
+    );
+    const depositReversal = persisted.entries.find(
+      (entry) =>
+        entry.eventType === SavingsEventType.REPAYMENT_DEPOSIT_REVERSAL,
+    );
+    const collection = await collectionRepository.findOneByOrFail({
+      memberId: fixture.member.id,
+      centerId: fixture.center.id,
+      collectionDate: '2026-09-02',
+    });
+
+    expect(Number(persisted.loan.savings)).toBe(1540);
+    expect(reversalCredit).toMatchObject({
+      amount: '630.00',
+      balanceBefore: '1110.00',
+      balanceAfter: '1740.00',
+      idempotencyKey: `repayment:v1:${reversal.id}:savings-reversal-credit`,
+    });
+    expect(depositReversal).toMatchObject({
+      amount: '-200.00',
+      balanceBefore: '1740.00',
+      balanceAfter: '1540.00',
+      idempotencyKey: `repayment:v1:${reversal.id}:savings-deposit-reversal`,
+    });
+    expect(Number(collection.paymentReceived)).toBe(0);
+    expect(
+      await allocationRepository.countBy({ repaymentId: payment.id }),
+    ).toBe(0);
+
+    await expect(
+      repaymentsService.approveRepayment(reversal.id, fixture.actor.id),
+    ).rejects.toThrow('Only pending repayments can be approved');
+    expect(
+      persisted.entries.filter(
+        (entry) =>
+          entry.eventType === SavingsEventType.REPAYMENT_REVERSAL_CREDIT,
+      ),
+    ).toHaveLength(1);
+    expect(
+      persisted.entries.filter(
+        (entry) =>
+          entry.eventType === SavingsEventType.REPAYMENT_DEPOSIT_REVERSAL,
+      ),
+    ).toHaveLength(1);
+  });
+
+  it('reverses after a later withdrawal when the resulting net savings remains non-negative', async () => {
+    const { fixture, payment } = await createCombinedRepaymentFixture();
+    await repaymentsService.approveRepayment(payment.id, fixture.actor.id);
+    await savingsService.withdraw(
+      {
+        memberId: fixture.member.id,
+        loanId: fixture.loan.id,
+        amount: 1000,
+      },
+      fixture.actor.id,
+    );
+    const reversal = await createPendingReversal(payment, fixture);
+
+    await repaymentsService.approveRepayment(reversal.id, fixture.actor.id);
+
+    const persisted = await persistedSavings(fixture.loan.id);
+    const reversalCredit = persisted.entries.find(
+      (entry) => entry.eventType === SavingsEventType.REPAYMENT_REVERSAL_CREDIT,
+    );
+    const depositReversal = persisted.entries.find(
+      (entry) =>
+        entry.eventType === SavingsEventType.REPAYMENT_DEPOSIT_REVERSAL,
+    );
+    expect(Number(persisted.loan.savings)).toBe(540);
+    expect(reversalCredit).toMatchObject({
+      balanceBefore: '110.00',
+      balanceAfter: '740.00',
+    });
+    expect(depositReversal).toMatchObject({
+      balanceBefore: '740.00',
+      balanceAfter: '540.00',
+    });
+  });
+
+  it('rejects an insufficient combined reversal atomically and preserves the approved posting', async () => {
+    const { fixture, payment } = await createCombinedRepaymentFixture(1000);
+    await repaymentsService.approveRepayment(payment.id, fixture.actor.id);
+    await savingsService.withdraw(
+      {
+        memberId: fixture.member.id,
+        loanId: fixture.loan.id,
+        amount: 1910,
+      },
+      fixture.actor.id,
+    );
+    const reversal = await createPendingReversal(payment, fixture);
+
+    await expect(
+      repaymentsService.approveRepayment(reversal.id, fixture.actor.id),
+    ).rejects.toThrow('resulting balance would be negative');
+
+    const persisted = await persistedSavings(fixture.loan.id);
+    const storedPayment = await repaymentRepository.findOneByOrFail({
+      id: payment.id,
+    });
+    const storedReversal = await repaymentRepository.findOneByOrFail({
+      id: reversal.id,
+    });
+    const collection = await collectionRepository.findOneByOrFail({
+      memberId: fixture.member.id,
+      centerId: fixture.center.id,
+      collectionDate: '2026-09-02',
+    });
+    expect(Number(persisted.loan.savings)).toBe(0);
+    expect(storedPayment.status).toBe(RepaymentStatus.APPROVED);
+    expect(storedReversal.status).toBe(RepaymentStatus.PENDING);
+    expect(
+      persisted.entries.filter((entry) =>
+        [
+          SavingsEventType.REPAYMENT_REVERSAL_CREDIT,
+          SavingsEventType.REPAYMENT_DEPOSIT_REVERSAL,
+        ].includes(entry.eventType!),
+      ),
+    ).toHaveLength(0);
+    expect(
+      await allocationRepository.countBy({ repaymentId: payment.id }),
+    ).toBe(1);
+    expect(Number(collection.paymentReceived)).toBe(1630);
+  });
+
+  it('does not mutate savings for pending or rejected combined repayments', async () => {
+    const { fixture, payment } = await createCombinedRepaymentFixture();
+
+    let persisted = await persistedSavings(fixture.loan.id);
+    expect(Number(persisted.loan.savings)).toBe(1540);
+    expect(persisted.entries).toHaveLength(0);
+
+    await repaymentsService.rejectRepayment(
+      payment.id,
+      fixture.actor.id,
+      'Rejected integration test posting',
+    );
+
+    persisted = await persistedSavings(fixture.loan.id);
+    expect(Number(persisted.loan.savings)).toBe(1540);
+    expect(persisted.entries).toHaveLength(0);
+    expect(await collectionRepository.count()).toBe(0);
+    expect(await allocationRepository.count()).toBe(0);
+  });
+
+  it('rolls back the debit and all financial writes when the combined deposit fails', async () => {
+    const { fixture, payment } = await createCombinedRepaymentFixture();
+    await dataSource.query(`
+      CREATE OR REPLACE FUNCTION "${schema}"."fail_repayment_deposit"()
+      RETURNS trigger AS $$
+      BEGIN
+        IF NEW."eventType" = 'repayment_deposit' THEN
+          RAISE EXCEPTION 'forced repayment deposit failure';
+        END IF;
+        RETURN NEW;
+      END;
+      $$ LANGUAGE plpgsql
+    `);
+    await dataSource.query(`
+      CREATE TRIGGER "fail_repayment_deposit"
+      BEFORE INSERT ON ${table('savings')}
+      FOR EACH ROW EXECUTE FUNCTION "${schema}"."fail_repayment_deposit"()
+    `);
+    try {
+      await expect(
+        repaymentsService.approveRepayment(payment.id, fixture.actor.id),
+      ).rejects.toThrow('forced repayment deposit failure');
+    } finally {
+      await dataSource.query(
+        `DROP TRIGGER IF EXISTS "fail_repayment_deposit" ON ${table('savings')}`,
+      );
+      await dataSource.query(
+        `DROP FUNCTION IF EXISTS "${schema}"."fail_repayment_deposit"()`,
+      );
+    }
+
+    const persisted = await persistedSavings(fixture.loan.id);
+    const storedPayment = await repaymentRepository.findOneByOrFail({
+      id: payment.id,
+    });
+    expect(Number(persisted.loan.savings)).toBe(1540);
+    expect(Number(persisted.loan.amountPaid)).toBe(0);
+    expect(persisted.entries).toHaveLength(0);
+    expect(storedPayment.status).toBe(RepaymentStatus.PENDING);
+    expect(await allocationRepository.count()).toBe(0);
+    expect(await scheduleRepository.count()).toBe(0);
+    expect(await collectionRepository.count()).toBe(0);
+  });
 
   it('A. serializes two withdrawals', async () => {
     const fixture = await createFixture();

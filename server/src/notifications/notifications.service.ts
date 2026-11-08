@@ -25,6 +25,7 @@ import { SmsCreditsResult, UniSmsProvider } from './providers/unisms.provider';
 import { getManilaDayBounds, toUtcTimestampParameter } from './recent-sms-time';
 import { SmsRecipientNormalizer } from './sms-recipient-normalizer';
 import { SmsTemplateService } from './sms-template.service';
+import { Savings, SavingsEventType } from '../savings/savings.entity';
 
 interface SmsCandidate {
   eventType: SmsNotificationEventType;
@@ -76,6 +77,8 @@ interface RepaymentSmsRow {
   status: RepaymentStatus;
   operationType: RepaymentOperationType;
   amount: string;
+  savingsUsed: string;
+  savingsDeposited: string;
   paymentDate: string | null;
   collectionDate: string | null;
   memberId: string;
@@ -444,6 +447,24 @@ export class NotificationsService {
       .addSelect('repayment.status', 'status')
       .addSelect('repayment.operationType', 'operationType')
       .addSelect('repayment.amount', 'amount')
+      .addSelect(
+        (subquery) =>
+          subquery
+            .select('COALESCE(ABS(SUM(savingsDebit.amount)), 0)')
+            .from(Savings, 'savingsDebit')
+            .where('savingsDebit.referenceId = repayment.id')
+            .andWhere('savingsDebit.eventType = :repaymentDebitEvent'),
+        'savingsUsed',
+      )
+      .addSelect(
+        (subquery) =>
+          subquery
+            .select('COALESCE(SUM(savingsDeposit.amount), 0)')
+            .from(Savings, 'savingsDeposit')
+            .where('savingsDeposit.referenceId = repayment.id')
+            .andWhere('savingsDeposit.eventType = :repaymentDepositEvent'),
+        'savingsDeposited',
+      )
       .addSelect('repayment.paymentDate', 'paymentDate')
       .addSelect('repayment.collectionDate', 'collectionDate')
       .addSelect('member.id', 'memberId')
@@ -453,6 +474,10 @@ export class NotificationsService {
       .addSelect('loan.id', 'loanId')
       .addSelect('loanBorrower.id', 'loanBorrowerId')
       .where('repayment.id IN (:...repaymentIds)', { repaymentIds })
+      .setParameters({
+        repaymentDebitEvent: SavingsEventType.REPAYMENT_DEBIT,
+        repaymentDepositEvent: SavingsEventType.REPAYMENT_DEPOSIT,
+      })
       .getRawMany<RepaymentSmsRow>();
 
     const byId = new Map(rows.map((row) => [row.repaymentId, row]));
@@ -468,6 +493,9 @@ export class NotificationsService {
       const stateError = isApprovedPayment
         ? null
         : 'Only an approved ordinary payment can receive a repayment SMS.';
+      const savingsUsed = Number(row.savingsUsed || 0);
+      const savingsDeposited = Number(row.savingsDeposited || 0);
+      const cashReceived = Number(row.amount) + savingsDeposited;
       return {
         eventType: SmsNotificationEventType.REPAYMENT_POSTED,
         resourceId: row.repaymentId,
@@ -475,7 +503,7 @@ export class NotificationsService {
         loanId: row.loanId,
         repaymentId: row.repaymentId,
         memberName: `${row.firstName} ${row.lastName}`.trim(),
-        amount: Number(row.amount),
+        amount: cashReceived,
         contactNumber: row.contactNumber,
         recipient: recipient.valid ? recipient.recipient : null,
         recipientMasked: recipient.maskedRecipient,
@@ -489,7 +517,9 @@ export class NotificationsService {
           stateError ?? (recipient.valid ? null : recipient.message),
         message: this.templates.buildRepaymentPostedSms({
           clientName: `${row.firstName} ${row.lastName}`.trim(),
-          amount: Number(row.amount),
+          cashReceived,
+          savingsUsed,
+          savingsDeposited,
           paymentDate: row.paymentDate ?? row.collectionDate,
         }),
         idempotencyKey: `repayment:${row.repaymentId}:posted`,

@@ -7,29 +7,43 @@ export interface RepaymentReviewEntry {
 }
 
 export function getRepaymentBorrowerName(repayment: Repayment): string {
-  return [
-    repayment.member?.firstName,
-    repayment.member?.middleName,
-    repayment.member?.lastName,
-  ]
-    .map((part) => part?.trim())
-    .filter(Boolean)
-    .join(" ") || "Borrower unavailable";
+  return (
+    [
+      repayment.member?.firstName,
+      repayment.member?.middleName,
+      repayment.member?.lastName,
+    ]
+      .map((part) => part?.trim())
+      .filter(Boolean)
+      .join(" ") || "Borrower unavailable"
+  );
 }
 
-export function getRepaymentReviewIssue(entry: RepaymentReviewEntry): string | null {
+export function getRepaymentReviewIssue(
+  entry: RepaymentReviewEntry,
+): string | null {
   const { repayment, preview, error } = entry;
-  if (!repayment.member?.id || getRepaymentBorrowerName(repayment) === "Borrower unavailable") {
+  if (
+    !repayment.member?.id ||
+    getRepaymentBorrowerName(repayment) === "Borrower unavailable"
+  ) {
     return "Borrower information is unavailable. Refresh before approval.";
   }
   if (repayment.operationType === "reversal") return null;
+  const savingsDepositAmount = Number(repayment.savingsDepositAmount ?? 0);
+  if (!Number.isFinite(savingsDepositAmount) || savingsDepositAmount < 0) {
+    return "Savings deposit amount is invalid. Refresh before approval.";
+  }
   if (!repayment.loan?.status) {
     return "Loan status is unavailable. Refresh before approval.";
   }
   if (repayment.loan.status !== "active") {
     return `Payment is attached to a ${repayment.loan.status} loan. Reconcile this posting before approval.`;
   }
-  if (repayment.loan.balance == null || !Number.isFinite(Number(repayment.loan.balance))) {
+  if (
+    repayment.loan.balance == null ||
+    !Number.isFinite(Number(repayment.loan.balance))
+  ) {
     return "Loan balance is unavailable. Refresh before approval.";
   }
   if (error) return error;
@@ -53,12 +67,26 @@ function csvCell(value: unknown): string {
   return `"${safe.replace(/"/g, '""')}"`;
 }
 
-export function buildPendingPostingCsv(entries: RepaymentReviewEntry[]): string {
+export function buildPendingPostingCsv(
+  entries: RepaymentReviewEntry[],
+): string {
   const rows = [
     [
-      "Borrower", "Posting ID", "Loan ID", "Entry Type", "Posting Status",
-      "Posted Amount", "Use Savings", "Loan Status", "Loan Balance",
-      "Collection Date", "Recorded At", "Notes", "Review Issue",
+      "Borrower",
+      "Posting ID",
+      "Loan ID",
+      "Entry Type",
+      "Posting Status",
+      "Loan Payment",
+      "Savings Deposit",
+      "Total Cash Received",
+      "Use Savings",
+      "Loan Status",
+      "Loan Balance",
+      "Collection Date",
+      "Recorded At",
+      "Notes",
+      "Review Issue",
     ],
     ...entries.map((entry) => {
       const { repayment } = entry;
@@ -69,6 +97,10 @@ export function buildPendingPostingCsv(entries: RepaymentReviewEntry[]): string 
         repayment.operationType ?? "payment",
         repayment.status,
         Number(repayment.amount).toFixed(2),
+        Number(repayment.savingsDepositAmount ?? 0).toFixed(2),
+        (
+          Number(repayment.amount) + Number(repayment.savingsDepositAmount ?? 0)
+        ).toFixed(2),
         repayment.useSavings ? "Yes" : "No",
         repayment.loan?.status,
         repayment.loan?.balance == null

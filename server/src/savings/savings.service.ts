@@ -12,6 +12,17 @@ import { DepositSavingsDto } from './dto/deposit-savings.dto';
 import { WithdrawSavingsDto } from './dto/withdraw-savings.dto';
 import { getFinancialBusinessDate } from '../common/financial-business-date';
 import { LoansService } from '../loans/loans.service';
+import { repaymentSavingsDepositIdempotencyKey } from './savings-ledger.utils';
+
+export interface RepaymentSavingsDepositInput {
+  manager: EntityManager;
+  member: Member;
+  loan: Loan;
+  amount: number;
+  repaymentId: string;
+  businessDate: string;
+  actorId?: string;
+}
 
 @Injectable()
 export class SavingsService {
@@ -24,6 +35,63 @@ export class SavingsService {
     private readonly loanRepository: Repository<Loan>,
     private readonly loansService: LoansService,
   ) {}
+
+  async depositForApprovedRepayment({
+    manager,
+    member,
+    loan,
+    amount,
+    repaymentId,
+    businessDate,
+    actorId,
+  }: RepaymentSavingsDepositInput): Promise<Savings> {
+    const numericAmount = Number(amount);
+    if (
+      !Number.isFinite(numericAmount) ||
+      numericAmount <= 0 ||
+      Number(numericAmount.toFixed(2)) !== numericAmount
+    ) {
+      throw new BadRequestException(
+        'Savings deposit must be greater than 0 and use at most two decimal places',
+      );
+    }
+
+    const savingsRepository = manager.getRepository(Savings);
+    const idempotencyKey = repaymentSavingsDepositIdempotencyKey(repaymentId);
+    const existing = await savingsRepository.findOne({
+      where: { idempotencyKey },
+    });
+    if (existing) {
+      if (Number(existing.amount) !== numericAmount) {
+        throw new BadRequestException(
+          'Repayment savings deposit does not match the existing ledger entry',
+        );
+      }
+      return existing;
+    }
+
+    const balanceBefore = Number(loan.savings || 0);
+    const balanceAfter = Number((balanceBefore + numericAmount).toFixed(2));
+    loan.savings = balanceAfter;
+    await manager.getRepository(Loan).save(loan);
+
+    const entry = savingsRepository.create({
+      borrower: member,
+      loan,
+      amount: numericAmount,
+      remarks: `Savings deposit from repayment ${repaymentId}`,
+      eventType: SavingsEventType.REPAYMENT_DEPOSIT,
+      balanceBefore,
+      balanceAfter,
+      businessDate,
+      referenceType: 'repayment',
+      referenceId: repaymentId,
+      idempotencyKey,
+      performedById: actorId ?? null,
+      reversalOfId: null,
+    });
+    return savingsRepository.save(entry);
+  }
 
   async deposit(dto: DepositSavingsDto, actorId?: string) {
     const { memberId, loanId, amount, remarks } = dto;

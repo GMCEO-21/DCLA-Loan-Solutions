@@ -7,6 +7,8 @@ export const SAVINGS_EVENT_LABELS: Record<SavingsEventType, string> = {
   manual_deposit: "Deposit",
   manual_withdrawal: "Withdrawal",
   repayment_debit: "Repayment Using Savings",
+  repayment_deposit: "Repayment Savings Deposit",
+  repayment_deposit_reversal: "Repayment Savings Deposit Reversal",
   repayment_reversal_credit: "Repayment Reversal",
 };
 

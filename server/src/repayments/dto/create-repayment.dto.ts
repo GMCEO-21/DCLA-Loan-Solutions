@@ -26,6 +26,12 @@ export class CreateRepaymentDto {
   amount: number;
 
   @IsOptional()
+  @Type(() => Number)
+  @IsNumber({ maxDecimalPlaces: 2 })
+  @Min(0)
+  savingsDepositAmount?: number;
+
+  @IsOptional()
   @IsDateString()
   collectionDate?: string;
 

@@ -24,6 +24,7 @@
     "test:savings-concurrency": "jest --config ./test/jest-e2e.json test/savings-concurrency.e2e-spec.ts --runInBand",
     "test:savings-ledger-schema": "jest --config ./test/jest-e2e.json test/savings-ledger-schema.e2e-spec.ts --runInBand",
     "test:savings-ledger-cutover": "jest --config ./test/jest-e2e.json test/savings-ledger-cutover.e2e-spec.ts --runInBand",
+    "test:repayment-savings-migration": "jest --config ./test/jest-e2e.json test/repayment-savings-deposit-migration.e2e-spec.ts --runInBand",
     "typeorm": "typeorm-ts-node-commonjs",
     "migration:generate": "npm run typeorm -- migration:generate -d src/data-source.ts",
     "migration:run": "npm run typeorm -- migration:run -d dist/data-source.js",
