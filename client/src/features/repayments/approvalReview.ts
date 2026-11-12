@@ -6,6 +6,20 @@ export interface RepaymentReviewEntry {
   error: string | null;
 }
 
+export type ApprovalEntryKind = "payment" | "reversal" | "unknown";
+
+export function getApprovalEntryPresentation(
+  operationType: string | null | undefined,
+): { kind: ApprovalEntryKind; label: string } {
+  if (operationType == null || operationType === "payment") {
+    return { kind: "payment", label: "Payment" };
+  }
+  if (operationType === "reversal") {
+    return { kind: "reversal", label: "Reversal" };
+  }
+  return { kind: "unknown", label: "Unknown entry" };
+}
+
 export function getRepaymentBorrowerName(repayment: Repayment): string {
   return (
     [

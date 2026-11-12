@@ -286,6 +286,9 @@ describe("RepaymentApprovalsPage", () => {
     ).not.toBeInTheDocument();
     expect(within(posting).getByText("Maria Cruz")).toBeInTheDocument();
     expect(within(posting).getByText("Payment")).toBeInTheDocument();
+    expect(
+      within(posting).getByTestId("entry-type-payment"),
+    ).toBeInTheDocument();
     expect(within(posting).getByText("Loan Payment")).toBeInTheDocument();
     expect(within(posting).getByText("Savings Debit")).toBeInTheDocument();
     expect(within(posting).getByText("Savings Deposit")).toBeInTheDocument();
@@ -299,6 +302,32 @@ describe("RepaymentApprovalsPage", () => {
       within(posting).getByText("Posting ref: repayment-1"),
     ).toBeInTheDocument();
     expect(within(compactReview).getAllByRole("article")).toHaveLength(2);
+    expect(actions.approveCollection).not.toHaveBeenCalled();
+  });
+
+  it("keeps desktop entry chips on one line and handles an unexpected entry value", async () => {
+    repaymentsServiceMock.getPendingForCollection.mockResolvedValue([
+      paymentPosting,
+      {
+        ...reversalPosting,
+        id: "unknown-entry-1",
+        operationType: "adjustment" as never,
+      },
+    ]);
+    renderPage();
+
+    fireEvent.click(screen.getByRole("button", { name: "Approve" }));
+    const dialog = screen.getByRole("dialog", { name: "Approve collection" });
+    const header = await within(dialog).findByTestId("entry-column-header");
+    const paymentChip = within(dialog).getByTestId("entry-type-payment");
+    const unknownChip = within(dialog).getByTestId("entry-type-unknown");
+
+    expect(header).toHaveStyle({ whiteSpace: "nowrap", minWidth: "112px" });
+    expect(paymentChip).toHaveTextContent("Payment");
+    expect(unknownChip).toHaveTextContent("Unknown entry");
+    expect(
+      paymentChip.querySelector(".MuiChip-label"),
+    ).toHaveStyle({ whiteSpace: "nowrap" });
     expect(actions.approveCollection).not.toHaveBeenCalled();
   });
 
