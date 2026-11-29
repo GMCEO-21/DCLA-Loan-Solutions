@@ -8,28 +8,70 @@ import {
   IconButton,
   Stack,
   Toolbar,
-  Typography,
 } from "@mui/material";
 import MenuIcon from "@mui/icons-material/Menu";
-import LoginOutlinedIcon from "@mui/icons-material/LoginOutlined";
 import CloseIcon from "@mui/icons-material/Close";
 import { Link as RouterLink } from "react-router-dom";
 import dclaLogo from "../../../assets/dcla-logo.png";
+import { brandName, navLinks, navbarContent } from "../data/landingContent";
+import { landingColors } from "../theme/landingColors";
+import { headingFontSx } from "../theme/landingTypography";
+import ChristmasLights from "./decor/ChristmasLights";
 
-const navigationItems = [
-  ["Home", "#home"],
-  ["About", "#about"],
-  ["Loans", "#loans"],
-  ["How It Works", "#how-it-works"],
-  ["FAQ", "#faq"],
-  ["Contact", "#contact"],
-] as const;
+type LandingNavbarProps = { christmas?: boolean };
 
-export default function LandingNavbar() {
+function Brand({ onClick }: { onClick?: () => void }) {
+  return (
+    <Box
+      component="a"
+      href="#home"
+      aria-label={navbarContent.homeLabel}
+      onClick={onClick}
+      sx={{
+        display: "inline-flex",
+        alignItems: "center",
+        gap: 1.25,
+        minWidth: 0,
+        color: landingColors.navy,
+        borderRadius: "8px",
+      }}
+    >
+      <Box
+        component="img"
+        src={dclaLogo}
+        alt=""
+        width={40}
+        height={40}
+        sx={{
+          width: 40,
+          height: 40,
+          borderRadius: "10px",
+          objectFit: "cover",
+          display: "block",
+          flexShrink: 0,
+        }}
+      />
+      <Box
+        component="span"
+        sx={{
+          ...headingFontSx,
+          fontWeight: 700,
+          fontSize: { xs: 17, sm: 19 },
+          lineHeight: 1.1,
+          whiteSpace: "nowrap",
+        }}
+      >
+        {brandName}
+      </Box>
+    </Box>
+  );
+}
+
+export default function LandingNavbar({ christmas = false }: LandingNavbarProps) {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [scrolled, setScrolled] = useState(() => window.scrollY > 8);
-  const [activeSection, setActiveSection] = useState(
-    () => window.location.hash.slice(1) || "home",
+  const [activeSection, setActiveSection] = useState(() =>
+    window.location.hash.slice(1),
   );
   const closeMobileMenu = () => setMobileMenuOpen(false);
 
@@ -41,8 +83,8 @@ export default function LandingNavbar() {
 
   useEffect(() => {
     if (typeof IntersectionObserver === "undefined") return;
-    const sections = navigationItems
-      .map(([, href]) => document.getElementById(href.slice(1)))
+    const sections = navLinks
+      .map(({ href }) => document.getElementById(href.slice(1)))
       .filter((section): section is HTMLElement => Boolean(section));
     const observer = new IntersectionObserver(
       (entries) => {
@@ -57,58 +99,68 @@ export default function LandingNavbar() {
     return () => observer.disconnect();
   }, []);
 
-  const navLinks = (mobile = false) =>
-    navigationItems.map(([label, href]) => {
+  const renderLinks = (mobile: boolean) =>
+    navLinks.map(({ label, href }) => {
       const active = activeSection === href.slice(1);
       return (
-        <Button
+        <Box
           key={href}
           component="a"
           href={href}
-          color="inherit"
           aria-current={active ? "location" : undefined}
           onClick={() => {
             setActiveSection(href.slice(1));
             if (mobile) closeMobileMenu();
           }}
-          sx={{
-            justifyContent: mobile ? "flex-start" : "center",
-            minHeight: mobile ? 48 : 40,
-            px: mobile ? 2 : 1.25,
-            py: mobile ? 1.1 : 0.75,
-            color: active ? "primary.main" : "primary.dark",
-            fontWeight: active ? 700 : 500,
-            position: "relative",
-            borderRadius: 1.5,
-            bgcolor:
-              mobile && active ? "rgba(16, 185, 129, 0.1)" : "transparent",
-            transition:
-              "color 180ms ease, background-color 180ms ease, transform 180ms ease",
-            "&:hover": {
-              color: "primary.main",
-              bgcolor: "rgba(16, 185, 129, 0.08)",
-            },
-            "@media (prefers-reduced-motion: reduce)": { transition: "none" },
-            "&::after": mobile
-              ? undefined
+          sx={
+            mobile
+              ? {
+                  display: "flex",
+                  alignItems: "center",
+                  minHeight: 48,
+                  px: 2,
+                  borderRadius: "8px",
+                  fontWeight: active ? 600 : 500,
+                  color: active ? landingColors.green : landingColors.ink,
+                  bgcolor: active ? landingColors.mintBg : "transparent",
+                  "&:hover": { bgcolor: landingColors.mintBg },
+                }
               : {
-                  content: '""',
-                  position: "absolute",
-                  left: 12,
-                  right: 12,
-                  bottom: 3,
-                  height: 2,
-                  borderRadius: 999,
-                  bgcolor: active ? "success.main" : "transparent",
-                  transform: active ? "scaleX(1)" : "scaleX(0)",
-                  transition: "transform 180ms ease",
-                },
-          }}
+                  position: "relative",
+                  py: 0.5,
+                  fontSize: 15,
+                  fontWeight: active ? 600 : 500,
+                  color: active ? landingColors.green : landingColors.ink,
+                  transition: "color 200ms ease",
+                  "&::after": {
+                    content: '""',
+                    position: "absolute",
+                    left: 0,
+                    right: 0,
+                    bottom: -4,
+                    height: 2,
+                    bgcolor: landingColors.green,
+                    transform: active ? "scaleX(1)" : "scaleX(0)",
+                    transformOrigin: "left",
+                    transition: "transform 250ms ease",
+                  },
+                  "&:hover": { color: landingColors.green },
+                  "&:hover::after": { transform: "scaleX(1)" },
+                }
+          }
         >
           {label}
-        </Button>
+        </Box>
       );
     });
+
+  const loginSx = {
+    fontSize: 15,
+    fontWeight: 600,
+    color: landingColors.navy,
+    transition: "color 200ms ease",
+    "&:hover": { color: landingColors.green },
+  } as const;
 
   return (
     <AppBar
@@ -117,168 +169,80 @@ export default function LandingNavbar() {
       elevation={0}
       sx={{
         top: 0,
-        zIndex: (theme) => theme.zIndex.appBar,
-        bgcolor: scrolled ? "rgba(255, 253, 249, 0.97)" : "#fffdf9",
-        backdropFilter: scrolled ? "blur(10px)" : "none",
-        WebkitBackdropFilter: scrolled ? "blur(10px)" : "none",
-        borderBottom: scrolled
-          ? "1px solid rgba(218, 209, 194, 0.9)"
-          : "1px solid #eee8de",
-        boxShadow: scrolled ? "0 8px 24px rgba(15, 23, 42, 0.08)" : "none",
-        transition:
-          "background-color 180ms ease, border-color 180ms ease, box-shadow 180ms ease, backdrop-filter 180ms ease",
-        "@media (prefers-reduced-motion: reduce)": { transition: "none" },
+        bgcolor: landingColors.cream,
+        color: landingColors.ink,
+        borderBottom: `1px solid ${landingColors.line}`,
+        boxShadow: scrolled ? "0 8px 24px rgba(30, 47, 125, 0.08)" : "none",
+        transition: "box-shadow 200ms ease",
       }}
     >
       <Toolbar
+        disableGutters
         sx={{
-          minHeight: scrolled ? { xs: 60, lg: 68 } : { xs: 64, lg: 76 },
           maxWidth: 1200,
           width: "100%",
           mx: "auto",
-          px: { xs: 2, sm: 3, lg: 3.5 },
-          display: "grid",
-          gridTemplateColumns: {
-            xs: "minmax(0, 1fr) auto",
-            lg: "minmax(220px, 1fr) auto minmax(220px, 1fr)",
-          },
-          gap: { xs: 1.5, lg: 2.5 },
-          transition: "min-height 180ms ease, padding 180ms ease",
-          "@media (prefers-reduced-motion: reduce)": { transition: "none" },
+          px: { xs: 2.5, md: 4 },
+          minHeight: { xs: 68, md: 76 },
+          gap: 3,
         }}
       >
-        <Box
-          component="a"
-          href="#home"
-          aria-label="DCLA Business Solutions home"
-          sx={{
-            display: "inline-flex",
-            alignItems: "center",
-            gap: 1.25,
-            minWidth: 0,
-            width: "fit-content",
-            borderRadius: 1.5,
-            "&:focus-visible": {
-              outline: "3px solid rgba(30, 58, 138, 0.28)",
-              outlineOffset: 4,
-            },
-          }}
-        >
-          <Box
-            component="img"
-            src={dclaLogo}
-            alt=""
-            sx={{
-              width: {
-                xs: scrolled ? 36 : 38,
-                sm: scrolled ? 38 : 44,
-              },
-              height: {
-                xs: scrolled ? 36 : 38,
-                sm: scrolled ? 38 : 44,
-              },
-              objectFit: "contain",
-              flexShrink: 0,
-              transition: "width 180ms ease, height 180ms ease",
-              "@media (prefers-reduced-motion: reduce)": {
-                transition: "none",
-              },
-            }}
-          />
-          <Typography
-            component="span"
-            sx={{
-              color: "primary.main",
-              fontSize: { xs: "1rem", sm: "1.15rem" },
-              fontWeight: 800,
-              lineHeight: 1.1,
-              whiteSpace: "nowrap",
-            }}
-          >
-            DCLA Business Solutions
-          </Typography>
-        </Box>
+        <Brand />
 
         <Stack
           component="nav"
           aria-label="Landing page"
           direction="row"
-          spacing={0.25}
-          sx={{ display: { xs: "none", lg: "flex" }, justifySelf: "center" }}
+          sx={{
+            display: { xs: "none", md: "flex" },
+            gap: 3.5,
+            ml: "auto",
+          }}
         >
-          {navLinks()}
+          {renderLinks(false)}
         </Stack>
 
         <Stack
           direction="row"
-          spacing={1}
-          sx={{
-            display: { xs: "none", lg: "flex" },
-            justifySelf: "end",
-          }}
+          alignItems="center"
+          sx={{ display: { xs: "none", md: "flex" }, gap: 2.5 }}
         >
-          <Button
-            component={RouterLink}
-            to="/login"
-            variant="outlined"
-            startIcon={<LoginOutlinedIcon />}
-            sx={{
-              minHeight: 44,
-              px: 1.75,
-              borderColor: "primary.main",
-              color: "primary.main",
-              "&:hover": {
-                borderColor: "primary.dark",
-                bgcolor: "rgba(30, 58, 138, 0.05)",
-              },
-            }}
-          >
-            Login
-          </Button>
+          <Box component={RouterLink} to="/login" sx={loginSx}>
+            {navbarContent.login}
+          </Box>
           <Button
             component="a"
-            href="#contact"
+            href={navbarContent.contactHref}
             variant="contained"
             color="success"
-            sx={{
-              minHeight: 44,
-              px: 2,
-              color: "common.white",
-              transition:
-                "background-color 180ms ease, box-shadow 180ms ease, transform 180ms ease",
-              "&:hover": {
-                bgcolor: "success.dark",
-                color: "common.white",
-                boxShadow: "0 7px 16px rgba(5, 150, 105, 0.2)",
-                transform: "translateY(-1px)",
-              },
-              "&:active": { transform: "translateY(0)" },
-              "@media (prefers-reduced-motion: reduce)": {
-                transition: "none",
-              },
-            }}
+            sx={{ px: 2.25, py: 1.25, fontSize: 15 }}
           >
-            Contact DCLA
+            {navbarContent.contact}
           </Button>
         </Stack>
 
         <IconButton
-          aria-label="Open landing page navigation"
+          aria-label={navbarContent.openMenu}
           onClick={() => setMobileMenuOpen(true)}
           sx={{
-            display: { xs: "inline-flex", lg: "none" },
-            justifySelf: "end",
+            display: { xs: "inline-flex", md: "none" },
+            ml: "auto",
             width: 44,
             height: 44,
-            color: "primary.main",
-            border: "1px solid rgba(30, 58, 138, 0.14)",
-            bgcolor: "rgba(255, 255, 255, 0.62)",
-            "&:hover": { bgcolor: "rgba(16, 185, 129, 0.08)" },
+            color: landingColors.navy,
+            border: `1px solid ${landingColors.line}`,
           }}
         >
           <MenuIcon />
         </IconButton>
       </Toolbar>
+
+      {christmas && (
+        <ChristmasLights
+          variant="navbar"
+          sx={{ position: "absolute", top: "100%", left: 0, right: 0 }}
+        />
+      )}
 
       <Drawer
         anchor="right"
@@ -286,8 +250,10 @@ export default function LandingNavbar() {
         onClose={closeMobileMenu}
         PaperProps={{
           sx: {
+            typography: "body1",
+            color: landingColors.ink,
             width: "min(88vw, 360px)",
-            bgcolor: "#fffdf9",
+            bgcolor: landingColors.cream,
             borderRadius: 0,
           },
         }}
@@ -297,65 +263,47 @@ export default function LandingNavbar() {
             display: "flex",
             alignItems: "center",
             justifyContent: "space-between",
+            gap: 1,
             p: 2.5,
           }}
         >
-          <Stack direction="row" spacing={1.25} alignItems="center">
-            <Box
-              component="img"
-              src={dclaLogo}
-              alt=""
-              sx={{ width: 38, height: 38, objectFit: "contain" }}
-            />
-            <Typography fontWeight={800} color="primary.main">
-              DCLA Business Solutions
-            </Typography>
-          </Stack>
+          <Brand onClick={closeMobileMenu} />
           <IconButton
-            aria-label="Close landing page navigation"
+            aria-label={navbarContent.closeMenu}
             onClick={closeMobileMenu}
             sx={{ width: 44, height: 44 }}
           >
             <CloseIcon />
           </IconButton>
         </Box>
-        <Divider />
+        <Divider sx={{ borderColor: landingColors.line }} />
         <Stack
           component="nav"
           aria-label="Landing page mobile"
-          spacing={0.75}
+          spacing={0.5}
           sx={{ p: 2 }}
         >
-          {navLinks(true)}
+          {renderLinks(true)}
         </Stack>
-        <Divider />
-        <Stack spacing={1.25} sx={{ p: 2 }}>
-          <Button
+        <Divider sx={{ borderColor: landingColors.line }} />
+        <Stack spacing={1.5} sx={{ p: 2.5 }}>
+          <Box
             component={RouterLink}
             to="/login"
-            variant="outlined"
             onClick={closeMobileMenu}
-            startIcon={<LoginOutlinedIcon />}
-            sx={{ minHeight: 46, borderColor: "primary.main" }}
+            sx={{ ...loginSx, py: 1 }}
           >
-            Login
-          </Button>
+            {navbarContent.login}
+          </Box>
           <Button
             component="a"
-            href="#contact"
+            href={navbarContent.contactHref}
             variant="contained"
             color="success"
             onClick={closeMobileMenu}
-            sx={{
-              minHeight: 46,
-              color: "common.white",
-              "&:hover": {
-                bgcolor: "success.dark",
-                color: "common.white",
-              },
-            }}
+            sx={{ py: 1.4 }}
           >
-            Contact DCLA
+            {navbarContent.contact}
           </Button>
         </Stack>
       </Drawer>

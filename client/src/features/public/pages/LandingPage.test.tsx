@@ -37,135 +37,97 @@ function renderLandingPage() {
   );
 }
 
+const PHONE = "0968 261 8158";
+const EMAIL = "dclasolutions@gmail.com";
+const MAIN_OFFICE = "Valencia City, Bukidnon, Philippines";
+const SATELLITE_OFFICE = "Bagontaas, Valencia City, Bukidnon";
+
 describe("LandingPage", () => {
   beforeEach(() => {
     vi.stubGlobal("Image", MockPreloadImage);
+    vi.stubEnv("VITE_FORCE_CHRISTMAS", "off");
   });
 
   afterEach(() => {
     vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
   });
 
-  it("renders the public landing page with its required sections", () => {
-    const { container } = renderLandingPage();
+  it("renders every section with its id, in order", () => {
+    renderLandingPage();
 
+    const ids = ["home", "loans", "about", "activities", "apply", "faq", "contact"];
+    const sections = ids.map((id) => {
+      const element = document.getElementById(id);
+      expect(element, `#${id}`).not.toBeNull();
+      return element as HTMLElement;
+    });
+
+    sections.slice(1).forEach((section, index) => {
+      expect(
+        sections[index].compareDocumentPosition(section) &
+          Node.DOCUMENT_POSITION_FOLLOWING,
+      ).toBeTruthy();
+    });
+    expect(document.getElementById("contact")?.tagName).toBe("FOOTER");
     expect(
-      screen.getByRole("heading", {
-        name: "Financial support for women and growing businesses.",
-      }),
-    ).toBeInTheDocument();
-    expect(screen.getByText("About DCLA")).toBeInTheDocument();
-    expect(screen.getByText("DCLA Activities")).toBeInTheDocument();
-    expect(container).toHaveTextContent("DCLA Business Solutions");
-    expect(
-      screen.getByRole("heading", { name: "Frequently asked questions." }),
+      screen.getByRole("region", { name: "DCLA at a glance" }),
     ).toBeInTheDocument();
   }, 15_000);
 
-  it("renders the pooled activities gallery between About and Loan Services", async () => {
+  it("renders the hero heading", () => {
     renderLandingPage();
 
-    const gallery = screen.getByRole("region", {
-      name: "DCLA activities photo gallery",
-    });
-    const activitiesSection = screen
-      .getByRole("heading", {
-        name: "Supporting businesses and communities beyond lending.",
-      })
-      .closest("section");
-    const aboutSection = screen.getByText("About DCLA").closest("section");
-    const loanServicesSection = screen
-      .getByRole("heading", { name: "Support for the needs that matter." })
-      .closest("section");
-
-    if (!aboutSection || !activitiesSection || !loanServicesSection) {
-      throw new Error("Expected landing-page sections were not rendered");
-    }
-
-    await waitFor(() => {
-      expect(gallery.querySelectorAll("img")).toHaveLength(10);
-    });
-
-    const galleryImages = within(gallery).getAllByRole("img");
-    const visibleSources = galleryImages.map((image) =>
-      image.getAttribute("src"),
-    );
-
-    expect(gallery).toHaveAttribute("data-visible-slot-count", "10");
-    expect(gallery).toHaveAttribute("data-ready-buffer-target", "4");
-    expect(gallery).toHaveAttribute("data-ready-count", "4");
-    expect(gallery.querySelectorAll("[data-activity-slot]")).toHaveLength(10);
-    expect(new Set(visibleSources)).toHaveProperty("size", 10);
-    galleryImages.forEach((image) => {
-      expect(image).not.toHaveAttribute("loading");
-      expect(image).toHaveAttribute("decoding", "async");
-      expect(image).toHaveAttribute("width", "780");
-      expect(image).toHaveAttribute("height", "585");
-      expect(image).toHaveAttribute("alt", expect.not.stringMatching(/^$/));
-      expect(image.parentElement).toHaveAttribute("data-loaded", "false");
-    });
     expect(
-      aboutSection.compareDocumentPosition(activitiesSection) &
-        Node.DOCUMENT_POSITION_FOLLOWING,
-    ).toBeTruthy();
-    expect(
-      activitiesSection.compareDocumentPosition(loanServicesSection) &
-        Node.DOCUMENT_POSITION_FOLLOWING,
-    ).toBeTruthy();
+      screen.getByRole("heading", {
+        level: 1,
+        name: "Financial support for women and growing businesses.",
+      }),
+    ).toBeInTheDocument();
+    expect(screen.getByText("Maayong adlaw!")).toBeInTheDocument();
   });
 
-  it("uses the approved login and contact destinations", () => {
+  it("links the primary navigation to the new section ids", () => {
+    renderLandingPage();
+
+    const expected = [
+      ["Loans", "#loans"],
+      ["How to apply", "#apply"],
+      ["About us", "#about"],
+      ["FAQ", "#faq"],
+    ] as const;
+
+    [
+      screen.getByRole("navigation", { name: "Landing page" }),
+      screen.getByRole("navigation", { name: "Footer" }),
+    ].forEach((navigation) => {
+      const links = within(navigation).getAllByRole("link");
+      expect(links.map((link) => link.textContent)).toEqual(
+        expected.map(([label]) => label),
+      );
+      expected.forEach(([label, href]) => {
+        expect(
+          within(navigation).getByRole("link", { name: label }),
+        ).toHaveAttribute("href", href);
+      });
+    });
+  });
+
+  it("keeps Login on its current destination and points Contact DCLA at #contact", () => {
     renderLandingPage();
 
     expect(screen.getByRole("banner")).toHaveClass("MuiAppBar-positionSticky");
-    expect(screen.getAllByRole("link", { name: "Login" })[0]).toHaveAttribute(
-      "href",
-      "/login",
-    );
-    screen.getAllByRole("link", { name: "Contact DCLA" }).forEach((link) => {
+    screen.getAllByRole("link", { name: "Login" }).forEach((link) => {
+      expect(link).toHaveAttribute("href", "/login");
+    });
+    const contactLinks = screen.getAllByRole("link", { name: "Contact DCLA" });
+    expect(contactLinks.length).toBeGreaterThan(0);
+    contactLinks.forEach((link) => {
       expect(link).toHaveAttribute("href", "#contact");
     });
   });
 
-  it("uses the approved hero image and Valencia City content", () => {
-    const { container } = renderLandingPage();
-
-    expect(
-      screen.getByRole("img", {
-        name: "Women reviewing business documents at a neighborhood shop",
-      }),
-    ).toHaveAttribute("src", expect.stringContaining("hero-image.png"));
-    expect(screen.getByText("Serving Valencia City, Bukidnon")).toBeVisible();
-    expect(container).not.toHaveTextContent(/Cebu/i);
-    expect(container).not.toHaveTextContent(/Malaybalay/i);
-  });
-
-  it("uses same-page hashes for primary navigation", () => {
-    renderLandingPage();
-
-    const navigation = screen.getByRole("navigation", { name: "Landing page" });
-    expect(
-      within(navigation).getByRole("link", { name: "Home" }),
-    ).toHaveAttribute("href", "#home");
-    expect(
-      within(navigation).getByRole("link", { name: "About" }),
-    ).toHaveAttribute("href", "#about");
-    expect(
-      within(navigation).getByRole("link", { name: "Loans" }),
-    ).toHaveAttribute("href", "#loans");
-    expect(
-      within(navigation).getByRole("link", { name: "How It Works" }),
-    ).toHaveAttribute("href", "#how-it-works");
-    expect(
-      within(navigation).getByRole("link", { name: "FAQ" }),
-    ).toHaveAttribute("href", "#faq");
-    expect(
-      within(navigation).getByRole("link", { name: "Contact" }),
-    ).toHaveAttribute("href", "#contact");
-    expect(navigation).toBeInTheDocument();
-  });
-
-  it("keeps the mobile drawer navigation and actions accessible", () => {
+  it("opens and closes the mobile drawer with the same items", async () => {
     renderLandingPage();
 
     fireEvent.click(
@@ -175,114 +137,175 @@ describe("LandingPage", () => {
     const mobileNavigation = screen.getByRole("navigation", {
       name: "Landing page mobile",
     });
+    ["Loans", "How to apply", "About us", "FAQ"].forEach((label) => {
+      expect(
+        within(mobileNavigation).getByRole("link", { name: label }),
+      ).toBeVisible();
+    });
+    const drawer = mobileNavigation.closest(".MuiDrawer-paper") as HTMLElement;
+    expect(within(drawer).getByRole("link", { name: "Login" })).toHaveAttribute(
+      "href",
+      "/login",
+    );
     expect(
-      within(mobileNavigation).getByRole("link", { name: "About" }),
-    ).toHaveAttribute("href", "#about");
-    expect(
-      screen.getByRole("button", { name: "Close landing page navigation" }),
-    ).toBeVisible();
-    expect(
-      screen
-        .getAllByRole("link", { name: "Contact DCLA" })
-        .some((link) => link.getAttribute("href") === "#contact"),
-    ).toBe(true);
-  });
+      within(drawer).getByRole("link", { name: "Contact DCLA" }),
+    ).toHaveAttribute("href", "#contact");
 
-  it("supports manual hero benefit navigation", () => {
+    fireEvent.click(
+      screen.getByRole("button", { name: "Close landing page navigation" }),
+    );
+    await waitFor(() => {
+      expect(
+        screen.queryByRole("navigation", { name: "Landing page mobile" }),
+      ).not.toBeInTheDocument();
+    });
+  }, 15_000);
+
+  it("shows phone, email and both offices in the hero contact card", () => {
     renderLandingPage();
 
-    expect(screen.getByText("Clear conversations")).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "Next benefit" }));
+    const card = screen.getByTestId("hero-contact-card");
+    expect(within(card).getByText(PHONE)).toBeInTheDocument();
+    expect(within(card).getByText(EMAIL)).toHaveAttribute(
+      "href",
+      `mailto:${EMAIL}`,
+    );
+    expect(within(card).getByText(MAIN_OFFICE)).toBeInTheDocument();
+    expect(within(card).getByText(SATELLITE_OFFICE)).toBeInTheDocument();
     expect(
-      within(
-        screen.getByRole("complementary", {
-          name: "DCLA lending benefits",
-        }),
-      ).getByText("Simple process"),
+      within(card).getByRole("link", { name: "Contact us now" }),
+    ).toHaveAttribute("href", "tel:09682618158");
+  });
+
+  it("shows the phone number exactly twice and no office hours", () => {
+    const { container } = renderLandingPage();
+
+    const phoneMentions = screen.getAllByText(PHONE);
+    expect(phoneMentions).toHaveLength(2);
+    phoneMentions.forEach((element) => {
+      expect(element.closest("a")).toHaveAttribute("href", "tel:09682618158");
+    });
+    expect(
+      within(document.getElementById("contact") as HTMLElement).getByRole(
+        "link",
+        { name: PHONE },
+      ),
+    ).toBeInTheDocument();
+    expect(container).not.toHaveTextContent(/office hours|placeholder/i);
+  });
+
+  it("lists all five loan types without an inquiry form", () => {
+    const { container } = renderLandingPage();
+
+    const list = screen.getByRole("list", { name: "Loan types" });
+    [
+      "Business capital",
+      "Livelihood support",
+      "Working capital",
+      "Personal financial needs",
+      "Other eligible needs",
+    ].forEach((name) => {
+      expect(within(list).getByRole("heading", { name })).toBeVisible();
+    });
+    expect(within(list).getAllByRole("listitem")).toHaveLength(5);
+    expect(container.querySelector("form")).toBeNull();
+    expect(screen.queryByRole("textbox")).not.toBeInTheDocument();
+  });
+
+  it("opens one FAQ answer at a time, first one open by default", () => {
+    renderLandingPage();
+
+    const first = screen.getByRole("button", {
+      name: "Who can apply for a loan?",
+    });
+    const second = screen.getByRole("button", {
+      name: "What documents are required?",
+    });
+
+    expect(first).toHaveAttribute("aria-expanded", "true");
+    expect(second).toHaveAttribute("aria-expanded", "false");
+    expect(screen.getByText(/^DCLA serves women, small entrepreneurs/)).toBeVisible();
+
+    fireEvent.click(second);
+    expect(second).toHaveAttribute("aria-expanded", "true");
+    expect(first).toHaveAttribute("aria-expanded", "false");
+    expect(
+      screen.queryByText(/^DCLA serves women, small entrepreneurs/),
+    ).not.toBeVisible();
+
+    fireEvent.click(second);
+    expect(second).toHaveAttribute("aria-expanded", "false");
+    expect(
+      screen.getByText(/All our contact details are at the bottom/),
+    ).not.toBeVisible();
+  });
+
+  it("keeps the pooled activities gallery between About and How to apply", async () => {
+    renderLandingPage();
+
+    const gallery = screen.getByRole("region", {
+      name: "DCLA activities photo gallery",
+    });
+
+    await waitFor(() => {
+      expect(gallery.querySelectorAll("img")).toHaveLength(10);
+    });
+
+    expect(gallery).toHaveAttribute("data-visible-slot-count", "10");
+    expect(gallery).toHaveAttribute("data-ready-buffer-target", "4");
+    expect(gallery).toHaveAttribute("data-ready-count", "4");
+    within(gallery)
+      .getAllByRole("img")
+      .forEach((image) => {
+        expect(image).toHaveAttribute("decoding", "async");
+        expect(image).toHaveAttribute("alt", expect.not.stringMatching(/^$/));
+      });
+    expect(
+      screen.getByRole("heading", { name: /Out in the community/ }),
     ).toBeInTheDocument();
   });
 
-  it("renders the editorial About content and informational steps", () => {
-    renderLandingPage();
-
-    expect(
-      screen.queryByRole("list", { name: "DCLA company highlights" }),
-    ).not.toBeInTheDocument();
-    expect(screen.queryByRole("tab")).not.toBeInTheDocument();
-    expect(
-      screen.getByRole("heading", { name: "Company Background" }),
-    ).toBeVisible();
-    expect(
-      screen.getByText(/began its lending operations in 2024/i),
-    ).toBeVisible();
-    expect(screen.getByRole("heading", { name: "Our Mission" })).toBeVisible();
-    expect(screen.getByRole("heading", { name: "Our Vision" })).toBeVisible();
-    expect(screen.getByRole("heading", { name: "Core Values" })).toBeVisible();
-    ["Trust", "Transparency", "Accountability", "Empowerment"].forEach(
-      (value) => expect(screen.getByText(value)).toBeVisible(),
-    );
-
-    fireEvent.click(
-      screen.getByRole("button", { name: "Show step 3: Approval" }),
-    );
-    expect(screen.getByRole("heading", { name: "Approval" })).toBeVisible();
-  });
-
-  it("shows confirmed contact details without placeholders or a form", () => {
+  it("hides every seasonal element outside Christmas mode", () => {
     const { container } = renderLandingPage();
 
-    screen.getAllByRole("link", { name: "0968 261 8158" }).forEach((link) => {
-      expect(link).toHaveAttribute("href", "tel:09682618158");
-    });
-    screen
-      .getAllByRole("link", { name: "dclasolutions@gmail.com" })
-      .forEach((link) => {
-        expect(link).toHaveAttribute("href", "mailto:dclasolutions@gmail.com");
-      });
     expect(
-      screen.getAllByText("Valencia City, Bukidnon, Philippines"),
-    ).not.toHaveLength(0);
-    expect(
-      screen.getAllByText("Bagontaas, Valencia City, Bukidnon", {
-        exact: false,
-      }),
-    ).not.toHaveLength(0);
-    expect(container).not.toHaveTextContent(/placeholder|office hours/i);
-    expect(
-      screen.queryByRole("form", { name: "Inquiry form" }),
+      screen.queryByText("Malipayong Pasko ug Bag-ong Tuig!"),
     ).not.toBeInTheDocument();
-  });
-
-  it("uses the confirmed loan-service categories and no inquiry form", () => {
-    renderLandingPage();
-
     [
-      "Business Capital",
-      "Livelihood Support",
-      "Working Capital",
-      "Personal Financial Needs",
-      "Other Eligible Needs",
-    ].forEach((service) => {
-      expect(screen.getByRole("heading", { name: service })).toBeVisible();
+      "christmas-lights-navbar",
+      "hero-christmas-decor",
+      "hero-card-ribbon",
+      "apply-christmas-decor",
+      "dusk-lights",
+      "footer-christmas-badge",
+    ].forEach((testId) => {
+      expect(screen.queryByTestId(testId)).not.toBeInTheDocument();
     });
-    expect(
-      screen.queryByRole("form", { name: "Inquiry form" }),
-    ).not.toBeInTheDocument();
-    expect(screen.queryByLabelText("Full Name")).not.toBeInTheDocument();
-    expect(screen.queryByLabelText("Loan Purpose")).not.toBeInTheDocument();
+    expect(container.firstElementChild).toHaveAttribute(
+      "data-season",
+      "regular",
+    );
   });
 
-  it("expands and collapses FAQ answers", () => {
+  it("shows the seasonal elements when Christmas mode is forced on", () => {
+    vi.stubEnv("VITE_FORCE_CHRISTMAS", "on");
     renderLandingPage();
-    const question = screen.getByRole("button", {
-      name: "Who can apply for a loan?",
-    });
 
-    expect(question).toHaveAttribute("aria-expanded", "false");
-    fireEvent.click(question);
-    expect(question).toHaveAttribute("aria-expanded", "true");
     expect(
-      screen.getByText(/^Women, small entrepreneurs, market vendors/i),
-    ).toBeVisible();
+      screen.getByText("Malipayong Pasko ug Bag-ong Tuig!"),
+    ).toBeInTheDocument();
+    [
+      "christmas-lights-navbar",
+      "hero-christmas-decor",
+      "hero-card-ribbon",
+      "apply-christmas-decor",
+      "dusk-lights",
+      "footer-christmas-badge",
+    ].forEach((testId) => {
+      expect(screen.getByTestId(testId)).toBeInTheDocument();
+    });
+    expect(screen.getAllByTestId("parol")).toHaveLength(6);
+    // Seasonal copy never adds another phone mention.
+    expect(screen.getAllByText(PHONE)).toHaveLength(2);
   });
 });

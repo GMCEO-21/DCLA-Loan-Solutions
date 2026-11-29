@@ -1,50 +1,59 @@
-import { useEffect, useRef, useState } from "react";
-import { Box, useMediaQuery } from "@mui/material";
-import type { ReactNode } from "react";
+import { Box } from "@mui/material";
+import type { SxProps, Theme } from "@mui/material/styles";
+import type { ElementType, ReactNode } from "react";
+import { easeOut, easePop } from "../theme/landingMotion";
+import { useRevealOnce } from "../utils/useRevealOnce";
+
+export type RevealVariant = "up" | "left" | "right" | "pop";
 
 type RevealProps = {
   children: ReactNode;
+  /** Delay before the reveal starts, in milliseconds. */
   delay?: number;
+  variant?: RevealVariant;
+  component?: ElementType;
+  sx?: SxProps<Theme>;
 };
 
-export default function Reveal({ children, delay = 0 }: RevealProps) {
-  const reducedMotion = useMediaQuery("(prefers-reduced-motion: reduce)");
-  const elementRef = useRef<HTMLDivElement>(null);
-  const [visible, setVisible] = useState(
-    () => typeof IntersectionObserver === "undefined",
-  );
+const hiddenTransform: Record<RevealVariant, string> = {
+  up: "translateY(18px)",
+  left: "translateX(-36px)",
+  right: "translateX(36px)",
+  pop: "scale(0.4)",
+};
 
-  useEffect(() => {
-    const element = elementRef.current;
-    if (!element || visible || typeof IntersectionObserver === "undefined") {
-      return;
-    }
+const timing: Record<RevealVariant, string> = {
+  up: `750ms ${easeOut}`,
+  left: `850ms ${easeOut}`,
+  right: `850ms ${easeOut}`,
+  pop: `500ms ${easePop}`,
+};
 
-    const observer = new IntersectionObserver(
-      ([entry]) => {
-        if (entry.isIntersecting) {
-          setVisible(true);
-          observer.disconnect();
-        }
-      },
-      { rootMargin: "0px 0px -8%", threshold: 0.12 },
-    );
-
-    observer.observe(element);
-    return () => observer.disconnect();
-  }, [visible]);
+export default function Reveal({
+  children,
+  delay = 0,
+  variant = "up",
+  component = "div",
+  sx,
+}: RevealProps) {
+  const { ref, visible, reducedMotion } = useRevealOnce<HTMLElement>();
+  const shown = visible || reducedMotion;
 
   return (
     <Box
-      ref={elementRef}
-      sx={{
-        opacity: visible || reducedMotion ? 1 : 0,
-        transform:
-          visible || reducedMotion ? "translateY(0)" : "translateY(18px)",
-        transition: reducedMotion
-          ? "none"
-          : `opacity 480ms ease ${delay}ms, transform 480ms ease ${delay}ms`,
-      }}
+      ref={ref}
+      component={component}
+      data-reveal={shown ? "shown" : "hidden"}
+      sx={[
+        {
+          opacity: shown ? 1 : 0,
+          transform: shown ? "none" : hiddenTransform[variant],
+          transition: reducedMotion
+            ? "none"
+            : `opacity ${timing[variant]} ${delay}ms, transform ${timing[variant]} ${delay}ms`,
+        },
+        ...(Array.isArray(sx) ? sx : [sx]),
+      ]}
     >
       {children}
     </Box>
