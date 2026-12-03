@@ -57,6 +57,8 @@ export interface LoanWaiver {
   reason?: string | null;
   beforeBalance: number;
   afterBalance: number;
+  penaltyPercentage?: number | null;
+  penaltyBasis?: number | null;
   createdAt: string;
 }
 
@@ -149,6 +151,26 @@ export interface ApplyLoanWaiverResponse {
   pastDueInterestOutstanding: number;
   penaltyOutstanding: number;
   totalOutstanding: number;
+}
+
+export type PenaltyWaiverPercentage = 25 | 50 | 75 | 100;
+
+export interface PenaltyWaiverPreview {
+  penaltyPercentage: PenaltyWaiverPercentage;
+  penaltyOutstanding: number;
+  waiverAmount: number;
+  remainingPenalty: number;
+}
+
+export interface ApplyPenaltyWaiverPresetPayload {
+  penaltyPercentage: PenaltyWaiverPercentage;
+  expectedPenaltyOutstanding: number;
+  requestId: string;
+  reason: string;
+}
+
+export interface ApplyPenaltyWaiverPresetResponse extends PenaltyWaiverPreview {
+  waiverId: string;
 }
 
 export interface Savings {

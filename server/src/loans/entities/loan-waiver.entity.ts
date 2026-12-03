@@ -1,7 +1,9 @@
 import {
+  Check,
   Column,
   CreateDateColumn,
   Entity,
+  Index,
   JoinColumn,
   ManyToOne,
   PrimaryGeneratedColumn,
@@ -9,6 +11,22 @@ import {
 import { Loan } from '../loan.entity';
 
 @Entity()
+@Index('UQ_loan_waiver_request_id', ['requestId'], {
+  unique: true,
+  where: '"requestId" IS NOT NULL',
+})
+@Check(
+  'CHK_loan_waiver_preset_metadata',
+  `(
+    "requestId" IS NULL AND "penaltyPercentage" IS NULL AND "penaltyBasis" IS NULL
+  ) OR (
+    "requestId" IS NOT NULL AND "penaltyPercentage" IS NOT NULL
+    AND "penaltyPercentage" IN (25, 50, 75, 100)
+    AND "penaltyBasis" IS NOT NULL AND "penaltyBasis" > 0
+    AND "penaltyWaived" > 0 AND "penaltyWaived" <= "penaltyBasis"
+    AND "pastDueInterestWaived" = 0
+  )`,
+)
 export class LoanWaiver {
   @PrimaryGeneratedColumn('uuid')
   id: string;
@@ -41,7 +59,15 @@ export class LoanWaiver {
   @Column('decimal', { precision: 12, scale: 2 })
   afterBalance: number;
 
+  @Column({ type: 'uuid', nullable: true })
+  requestId: string | null;
+
+  @Column({ type: 'smallint', nullable: true })
+  penaltyPercentage: number | null;
+
+  @Column('decimal', { precision: 12, scale: 2, nullable: true })
+  penaltyBasis: number | null;
+
   @CreateDateColumn()
   createdAt: Date;
 }
-

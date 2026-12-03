@@ -9,7 +9,7 @@ import { Savings } from '../savings/savings.entity';
 import { LoanRepaymentSchedule } from '../repayments/entities/loan-repayment-schedule.entity';
 import { LoanWaiver } from './entities/loan-waiver.entity';
 import { ConflictException, NotFoundException } from '@nestjs/common';
-import { EntityManager, Repository } from 'typeorm';
+import { EntityManager, QueryFailedError, Repository } from 'typeorm';
 import { SavingsEventType } from '../savings/savings.entity';
 import { LoanChargePolicyService } from './loan-charge-policy.service';
 import { LoanChargesService } from './loan-charges.service';
@@ -25,6 +25,7 @@ function createLoanWriterHarness(
   const member = { id: 'member-1' } as Member;
   const loans = seedLoans.map((loan) => ({ ...loan, borrower: member }));
   const entries: Savings[] = [];
+  const waivers: LoanWaiver[] = [];
   let nextLoanId = loans.length + 1;
 
   const queryBuilder: any = {
@@ -34,8 +35,16 @@ function createLoanWriterHarness(
   };
   const loanRepository = {
     manager: {
-      transaction: jest.fn(<T>(work: (manager: EntityManager) => Promise<T>) =>
-        work(manager),
+      transaction: jest.fn(
+        <T>(
+          isolationOrWork:
+            | 'READ COMMITTED'
+            | ((manager: EntityManager) => Promise<T>),
+          work?: (manager: EntityManager) => Promise<T>,
+        ) =>
+          (typeof isolationOrWork === 'function' ? isolationOrWork : work!)(
+            manager,
+          ),
       ),
     },
     find: jest.fn(async (options: any) => {
@@ -80,6 +89,18 @@ function createLoanWriterHarness(
     }),
   };
   const collectionRepository = { update: jest.fn().mockResolvedValue({}) };
+  const waiverRepository = {
+    findOne: jest.fn(
+      async ({ where }: { where: { requestId: string } }) =>
+        waivers.find((waiver) => waiver.requestId === where.requestId) ?? null,
+    ),
+    create: jest.fn((value: Partial<LoanWaiver>) => value as LoanWaiver),
+    save: jest.fn(async (waiver: LoanWaiver) => {
+      const saved = { ...waiver, id: `waiver-${waivers.length + 1}` };
+      waivers.push(saved);
+      return saved;
+    }),
+  };
   const scheduleRepository = {
     delete: jest.fn().mockResolvedValue({ affected: 0 }),
     create: jest.fn(
@@ -95,6 +116,7 @@ function createLoanWriterHarness(
       }
       if (entity === Collection) return collectionRepository;
       if (entity === Savings) return savingsRepository;
+      if (entity === LoanWaiver) return waiverRepository;
       if (entity === LoanRepaymentSchedule) return scheduleRepository;
       throw new Error('Unexpected repository');
     }),
@@ -141,7 +163,7 @@ function createLoanWriterHarness(
     collectionRepository as unknown as Repository<Collection>,
     savingsRepository as unknown as Repository<Savings>,
     scheduleRepository as unknown as Repository<LoanRepaymentSchedule>,
-    {} as Repository<LoanWaiver>,
+    waiverRepository as unknown as Repository<LoanWaiver>,
     {
       resolveEnrollment: jest.fn().mockReturnValue(enrollment),
       isEligible: jest.fn().mockReturnValue(policyEligible),
@@ -153,6 +175,10 @@ function createLoanWriterHarness(
     service,
     loans,
     entries,
+    waivers,
+    loanRepository,
+    waiverRepository,
+    queryBuilder,
     manager,
     scheduleRepository,
     loanChargesService,
@@ -214,6 +240,293 @@ describe('LoansService', () => {
 
   it('should be defined', () => {
     expect(service).toBeDefined();
+  });
+
+  describe('penalty waiver presets', () => {
+    const request = {
+      penaltyPercentage: 50 as const,
+      expectedPenaltyOutstanding: 200,
+      requestId: '8b5d1b45-2b44-4e4c-955b-03a193490db2',
+      reason: 'Partial penalty relief',
+    };
+    const setup = (overrides: Partial<Loan> = {}, eligible = true) =>
+      createLoanWriterHarness(
+        [
+          {
+            id: 'loan-1',
+            status: 'active',
+            balance: 1000,
+            amountPaid: 500,
+            savings: 100,
+            penaltyAccrued: 400,
+            penaltyPaid: 180,
+            penaltyWaived: 20,
+            pastDueInterestAccrued: 90,
+            pastDueInterestPaid: 10,
+            pastDueInterestWaived: 10,
+            ...overrides,
+          } as Loan,
+        ],
+        null,
+        eligible,
+      );
+
+    it.each([
+      [25, 50],
+      [50, 100],
+      [75, 150],
+      [100, 200],
+    ] as const)(
+      'previews and applies %i percent only to the unpaid penalty',
+      async (penaltyPercentage, waiverAmount) => {
+        const test = setup();
+        const preview = await test.service.previewPenaltyWaiver(
+          'loan-1',
+          penaltyPercentage,
+        );
+        expect(preview).toEqual({
+          penaltyPercentage,
+          penaltyOutstanding: 200,
+          waiverAmount,
+          remainingPenalty: 200 - waiverAmount,
+        });
+        expect(test.loanRepository.save).not.toHaveBeenCalled();
+
+        const result = await test.service.applyPenaltyWaiverPreset(
+          'loan-1',
+          { ...request, penaltyPercentage },
+          'manager-1',
+        );
+        expect(result).toMatchObject(preview);
+        expect(test.queryBuilder.setLock).toHaveBeenCalledWith(
+          'pessimistic_write',
+        );
+        expect(test.loanRepository.manager.transaction).toHaveBeenCalledWith(
+          'READ COMMITTED',
+          expect.any(Function),
+        );
+        expect(test.loans[0]).toMatchObject({
+          balance: 1000,
+          amountPaid: 500,
+          savings: 100,
+          penaltyAccrued: 400,
+          penaltyPaid: 180,
+          penaltyWaived: 20 + waiverAmount,
+          pastDueInterestPaid: 10,
+          pastDueInterestWaived: 10,
+        });
+        expect(test.waivers).toEqual([
+          expect.objectContaining({
+            penaltyWaived: waiverAmount,
+            pastDueInterestWaived: 0,
+            penaltyBasis: 200,
+            penaltyPercentage,
+            requestId: request.requestId,
+            reason: request.reason,
+            waivedById: 'manager-1',
+          }),
+        ]);
+      },
+    );
+
+    it.each([
+      { penaltyPaid: 230 },
+      { penaltyWaived: 70 },
+      { penaltyAccrued: 450 },
+    ])(
+      'rejects a stale preview after a change in %j before either save',
+      async (change) => {
+        const test = setup(change);
+        await expect(
+          test.service.applyPenaltyWaiverPreset('loan-1', request, 'manager-1'),
+        ).rejects.toMatchObject({
+          status: 409,
+          response: { code: 'PENALTY_WAIVER_PREVIEW_STALE' },
+        });
+        expect(test.loanRepository.save).not.toHaveBeenCalled();
+        expect(test.waiverRepository.save).not.toHaveBeenCalled();
+      },
+    );
+
+    it('returns the original confirmation on retry after a Full waiver closes the loan', async () => {
+      const test = setup({
+        balance: '0.00' as unknown as number,
+        pastDueInterestAccrued: 20,
+      });
+      const full = { ...request, penaltyPercentage: 100 as const };
+      const first = await test.service.applyPenaltyWaiverPreset(
+        'loan-1',
+        full,
+        'manager-1',
+      );
+      expect(test.loans[0].status).toBe('paid');
+      Object.assign(test.waivers[0], {
+        penaltyBasis: '200.00',
+        penaltyWaived: '200.00',
+      });
+      await expect(
+        test.service.applyPenaltyWaiverPreset('loan-1', full, 'manager-1'),
+      ).resolves.toEqual(first);
+      expect(test.loanRepository.save).toHaveBeenCalledTimes(1);
+      expect(test.waiverRepository.save).toHaveBeenCalledTimes(1);
+    });
+
+    it('maps a concurrent cross-loan request ID collision to a conflict', async () => {
+      const test = setup();
+      test.waiverRepository.save.mockRejectedValueOnce(
+        new QueryFailedError(
+          '',
+          [],
+          Object.assign(new Error('duplicate'), {
+            code: '23505',
+            constraint: 'UQ_loan_waiver_request_id',
+          }),
+        ),
+      );
+      await expect(
+        test.service.applyPenaltyWaiverPreset('loan-1', request, 'manager-1'),
+      ).rejects.toMatchObject({
+        status: 409,
+        response: { code: 'PENALTY_WAIVER_REQUEST_CONFLICT' },
+      });
+    });
+
+    it.each([50, 100] as const)(
+      'rejects a competing confirmation after a %i percent waiver',
+      async (penaltyPercentage) => {
+        const test = setup({ balance: 0, pastDueInterestAccrued: 20 });
+        await test.service.applyPenaltyWaiverPreset(
+          'loan-1',
+          { ...request, penaltyPercentage },
+          'manager-1',
+        );
+        await expect(
+          test.service.applyPenaltyWaiverPreset(
+            'loan-1',
+            { ...request, requestId: '2d256952-8d11-4d1f-8ebf-c3ff2c2bdd16' },
+            'manager-2',
+          ),
+        ).rejects.toMatchObject({
+          response: { code: 'PENALTY_WAIVER_PREVIEW_STALE' },
+        });
+        expect(test.waiverRepository.save).toHaveBeenCalledTimes(1);
+      },
+    );
+
+    it.each([
+      [{ penaltyPercentage: 25 as const }, 'manager-1'],
+      [{ expectedPenaltyOutstanding: 100 }, 'manager-1'],
+      [{ reason: 'Changed reason' }, 'manager-1'],
+      [{}, 'manager-2'],
+    ] as const)(
+      'rejects request ID reuse with different intent (%j, %s)',
+      async (change, actorId) => {
+        const test = setup();
+        await test.service.applyPenaltyWaiverPreset(
+          'loan-1',
+          request,
+          'manager-1',
+        );
+        await expect(
+          test.service.applyPenaltyWaiverPreset(
+            'loan-1',
+            { ...request, ...change },
+            actorId,
+          ),
+        ).rejects.toMatchObject({
+          status: 409,
+          response: { code: 'PENALTY_WAIVER_REQUEST_CONFLICT' },
+        });
+        expect(test.waiverRepository.save).toHaveBeenCalledTimes(1);
+      },
+    );
+
+    it('rounds half a cent up and rejects a rounded-zero waiver without writes', async () => {
+      const halfCent = setup({
+        penaltyAccrued: 0.02,
+        penaltyPaid: 0,
+        penaltyWaived: 0,
+      });
+      await expect(
+        halfCent.service.previewPenaltyWaiver('loan-1', 25),
+      ).resolves.toMatchObject({ waiverAmount: 0.01, remainingPenalty: 0.01 });
+      const roundedZero = setup({
+        penaltyAccrued: 0.01,
+        penaltyPaid: 0,
+        penaltyWaived: 0,
+      });
+      await expect(
+        roundedZero.service.applyPenaltyWaiverPreset(
+          'loan-1',
+          {
+            ...request,
+            penaltyPercentage: 25,
+            expectedPenaltyOutstanding: 0.01,
+          },
+          'manager-1',
+        ),
+      ).rejects.toMatchObject({ status: 400 });
+      expect(roundedZero.loanRepository.save).not.toHaveBeenCalled();
+      expect(roundedZero.waiverRepository.save).not.toHaveBeenCalled();
+    });
+
+    it('rejects zero outstanding and legacy, inactive or missing actor confirmations', async () => {
+      const zero = setup({
+        penaltyAccrued: 0,
+        penaltyPaid: 0,
+        penaltyWaived: 0,
+      });
+      const legacy = setup({}, false);
+      const inactive = setup({ status: 'paid' });
+      const noActor = setup();
+      await expect(
+        zero.service.applyPenaltyWaiverPreset(
+          'loan-1',
+          { ...request, expectedPenaltyOutstanding: 0 },
+          'manager-1',
+        ),
+      ).rejects.toMatchObject({ status: 400 });
+      await expect(
+        legacy.service.applyPenaltyWaiverPreset('loan-1', request, 'manager-1'),
+      ).rejects.toMatchObject({ status: 400 });
+      await expect(
+        inactive.service.applyPenaltyWaiverPreset(
+          'loan-1',
+          request,
+          'manager-1',
+        ),
+      ).rejects.toMatchObject({ status: 400 });
+      await expect(
+        noActor.service.applyPenaltyWaiverPreset('loan-1', request),
+      ).rejects.toMatchObject({ status: 403 });
+      for (const test of [zero, legacy, inactive, noActor]) {
+        expect(test.loanRepository.save).not.toHaveBeenCalled();
+        expect(test.waiverRepository.save).not.toHaveBeenCalled();
+      }
+    });
+
+    it.each([0, 25])(
+      'preserves manual PDI waivers with legacy penalty amount %i',
+      async (penaltyWaiver) => {
+        const test = setup();
+        const result = await test.service.applyWaiver(
+          'loan-1',
+          { pastDueInterestWaiver: 30, penaltyWaiver },
+          'manager-1',
+        );
+        expect(result).toMatchObject({
+          penaltyOutstanding: 200 - penaltyWaiver,
+          pastDueInterestOutstanding: 40,
+          waiver: {
+            pastDueInterestWaived: 30,
+            penaltyWaived: penaltyWaiver,
+            reason: null,
+          },
+        });
+        expect(result.waiver.requestId).toBeUndefined();
+        expect(test.waiverRepository.findOne).not.toHaveBeenCalled();
+      },
+    );
   });
 
   describe('24-week monthly interest validation', () => {

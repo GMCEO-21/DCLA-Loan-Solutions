@@ -40,6 +40,7 @@ function createServiceHarness(options?: {
   schedules?: LoanRepaymentSchedule[];
   pending?: boolean;
   ledgerEntries?: LoanChargeLedger[];
+  waivers?: Partial<LoanWaiver>[];
 }) {
   const loan = options?.loan ?? eligibleLoan();
   const ledgerEntries = options?.ledgerEntries ?? [];
@@ -86,7 +87,9 @@ function createServiceHarness(options?: {
   const repaymentRepository = {
     exists: jest.fn().mockResolvedValue(Boolean(options?.pending)),
   };
-  const waiverRepository = { find: jest.fn().mockResolvedValue([]) };
+  const waiverRepository = {
+    find: jest.fn().mockResolvedValue(options?.waivers ?? []),
+  };
   const manager = {
     getRepository: jest.fn((entity) => {
       if (entity === Loan) return loanRepository;
@@ -454,10 +457,13 @@ describe('LoanChargesService', () => {
     ).toHaveLength(2);
   });
 
-  it('reconciles ledger accruals and net payments to loan summaries', async () => {
+  it('reconciles accruals, net payments, and manual and preset waiver history', async () => {
     const loan = eligibleLoan({
       penaltyAccrued: 100,
       penaltyPaid: 60,
+      penaltyWaived: 15,
+      pastDueInterestAccrued: 10,
+      pastDueInterestWaived: 5,
     });
     const entries = [
       {
@@ -481,10 +487,26 @@ describe('LoanChargesService', () => {
         eventType: LoanChargeLedgerEventType.PAYMENT_REVERSAL,
         amount: '20.00',
       },
+      {
+        id: 'pdi-accrual',
+        loanId: loan.id,
+        chargeType: LoanChargeType.PAST_DUE_INTEREST,
+        eventType: LoanChargeLedgerEventType.ACCRUAL,
+        amount: '10.00',
+      },
     ] as LoanChargeLedger[];
     const { service } = createServiceHarness({
       loan,
       ledgerEntries: entries,
+      waivers: [
+        { penaltyWaived: 10, pastDueInterestWaived: 5 },
+        {
+          penaltyWaived: 5,
+          pastDueInterestWaived: 0,
+          penaltyBasis: 20,
+          penaltyPercentage: 25,
+        },
+      ],
     });
 
     const result = await service.reconcile(loan.id);
@@ -492,5 +514,7 @@ describe('LoanChargesService', () => {
     expect(result.reconciled).toBe(true);
     expect(result.ledger.penaltyAccrued).toBe(100);
     expect(result.ledger.penaltyPaid).toBe(60);
+    expect(result.ledger.penaltyWaived).toBe(15);
+    expect(result.ledger.pastDueInterestWaived).toBe(5);
   });
 });

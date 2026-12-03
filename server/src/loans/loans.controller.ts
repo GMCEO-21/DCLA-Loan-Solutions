@@ -6,6 +6,7 @@ import {
   Patch,
   Param,
   Delete,
+  Header,
   HttpCode,
   HttpStatus,
   Req,
@@ -18,6 +19,10 @@ import { UpdateLoanDto } from './dto/update-loan.dto';
 import { ReloanDto } from './dto/reloan.dto';
 import { UpdateLoanTermDto } from './dto/update-loan-term.dto';
 import { ApplyLoanWaiverDto } from './dto/apply-loan-waiver.dto';
+import {
+  ApplyPenaltyWaiverPresetDto,
+  PenaltyWaiverPreviewDto,
+} from './dto/penalty-waiver-preset.dto';
 import { FindMemberLoansQueryDto } from './dto/find-member-loans-query.dto';
 import { ROLE } from '../auth/roles.constants';
 import { Roles } from '../auth/roles.decorator';
@@ -92,6 +97,30 @@ export class LoansController {
     @Req() req: { user?: { userId?: string } },
   ) {
     return this.loansService.applyWaiver(id, body, req.user?.userId);
+  }
+
+  @Roles(ROLE.Manager)
+  @Get(':id/waivers/penalty-preview')
+  @Header('Cache-Control', 'no-store')
+  previewPenaltyWaiver(
+    @Param('id', new ParseUUIDPipe()) id: string,
+    @Query() query: PenaltyWaiverPreviewDto,
+  ) {
+    return this.loansService.previewPenaltyWaiver(id, query.penaltyPercentage);
+  }
+
+  @Roles(ROLE.Manager)
+  @Post(':id/waivers/penalty-presets')
+  applyPenaltyWaiverPreset(
+    @Param('id', new ParseUUIDPipe()) id: string,
+    @Body() body: ApplyPenaltyWaiverPresetDto,
+    @Req() req: { user?: { userId?: string } },
+  ) {
+    return this.loansService.applyPenaltyWaiverPreset(
+      id,
+      body,
+      req.user?.userId,
+    );
   }
 
   @Roles(ROLE.Manager, ROLE.Cashier, ROLE.LoanProcessor)
