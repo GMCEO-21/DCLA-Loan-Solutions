@@ -7,7 +7,11 @@ import {
 } from "react";
 import { Box, Typography, useMediaQuery } from "@mui/material";
 import { activityGallery } from "../data/activityGallery";
+import { galleryContent } from "../data/landingContent";
+import { landingAccents, landingColors } from "../theme/landingColors";
+import { landingContainerSx } from "../theme/landingLayout";
 import Reveal from "./Reveal";
+import SectionHeading from "./SectionHeading";
 
 const VISIBLE_SLOT_COUNT = 10;
 const READY_BUFFER_SIZE = 4;
@@ -74,22 +78,18 @@ const ActivityCard = memo(function ActivityCard({
       sx={{
         position: "relative",
         width: "100%",
-        aspectRatio: "4 / 3",
+        height: "var(--activity-card-height)",
         overflow: "hidden",
-        borderRadius: { xs: 3, md: 4 },
-        border: "1px solid",
-        borderColor: "rgba(30, 58, 138, 0.12)",
-        bgcolor: "#e8eef5",
-        background:
-          "linear-gradient(135deg, #e4edf6 0%, #edf1ec 52%, #f3eee3 100%)",
-        boxShadow: "0 16px 36px rgba(15, 23, 42, 0.10)",
+        borderRadius: "12px",
+        bgcolor: landingColors.mintBg,
+        background: `linear-gradient(135deg, ${landingAccents.hillBack} 0%, ${landingColors.mintBg} 52%, #E9E4D6 100%)`,
         "&::before": {
           content: '""',
           position: "absolute",
           inset: 0,
           zIndex: 0,
           background:
-            "linear-gradient(110deg, rgba(30, 58, 138, 0.08), rgba(255, 255, 255, 0.28), rgba(22, 101, 52, 0.06))",
+            "linear-gradient(110deg, rgba(30, 47, 125, 0.06), rgba(255, 255, 255, 0.28), rgba(21, 128, 61, 0.06))",
           opacity: 1,
           transition: "opacity 260ms ease-out",
         },
@@ -151,7 +151,7 @@ function StaticActivityGallery({ isActivated }: StaticActivityGalleryProps) {
         width: "max-content",
         gap: "var(--activity-gap)",
         m: 0,
-        px: { xs: 2.5, sm: 4, lg: 5 },
+        px: { xs: 2.5, md: 4 },
         py: 1,
         listStyle: "none",
       }}
@@ -569,45 +569,27 @@ export default function ActivityGallerySection() {
       ref={sectionRef}
       id="activities"
       aria-labelledby="activities-heading"
-      sx={{
-        bgcolor: "#f7f4ed",
-        py: { xs: 8, md: 11 },
-        borderBlock: "1px solid",
-        borderColor: "rgba(15, 23, 42, 0.06)",
-      }}
+      sx={{ pt: { xs: 8, md: 12 }, pb: 5 }}
     >
-      <Box sx={{ maxWidth: 1280, mx: "auto", px: { xs: 2.5, sm: 4, lg: 5 } }}>
-        <Reveal>
-          <Box sx={{ maxWidth: 760, mb: { xs: 4, md: 6 } }}>
-            <Typography
-              variant="overline"
-              color="success.dark"
-              fontWeight={750}
-              letterSpacing="0.12em"
-            >
-              DCLA Activities
-            </Typography>
-            <Typography
-              id="activities-heading"
-              component="h2"
-              sx={{
-                mt: 1,
-                fontSize: { xs: "2rem", md: "2.75rem" },
-                fontWeight: 750,
-                lineHeight: 1.15,
-                color: "#0f172a",
-              }}
-            >
-              Supporting businesses and communities beyond lending.
-            </Typography>
-            <Typography
-              color="text.secondary"
-              sx={{ mt: 2, fontSize: { xs: "1rem", md: "1.125rem" } }}
-            >
-              A glimpse into the activities, client engagement, and community
-              initiatives of DCLA Business Solutions.
-            </Typography>
-          </Box>
+      <Box sx={landingContainerSx}>
+        <Reveal
+          sx={{
+            display: "flex",
+            flexWrap: "wrap",
+            justifyContent: "space-between",
+            alignItems: "flex-end",
+            gap: 2,
+            mb: 4,
+          }}
+        >
+          <SectionHeading
+            id="activities-heading"
+            title={galleryContent.title}
+            subline={galleryContent.subline}
+          />
+          <Typography sx={{ m: 0, maxWidth: 380, color: landingColors.muted }}>
+            {galleryContent.description}
+          </Typography>
         </Reveal>
       </Box>
 
@@ -616,7 +598,7 @@ export default function ActivityGallerySection() {
           galleryRef.current = node as HTMLDivElement | null;
         }}
         role="region"
-        aria-label="DCLA activities photo gallery"
+        aria-label={galleryContent.regionLabel}
         aria-busy={isActivated && !reducedMotion && !isPoolReady}
         aria-live="off"
         tabIndex={0}
@@ -627,25 +609,25 @@ export default function ActivityGallerySection() {
         onFocus={() => setIsInteractionPaused(true)}
         onBlur={() => setIsInteractionPaused(false)}
         sx={{
-          "--activity-gap": { xs: "16px", md: "24px" },
+          "--activity-gap": "16px",
+          "--activity-card-height": "300px",
           "--activity-card-width": {
-            xs: "min(78vw, 320px)",
-            sm: "330px",
-            md: "360px",
-            lg: "390px",
+            xs: "min(80vw, 320px)",
+            sm: "360px",
+            md: "400px",
           },
           overflow: "hidden",
           py: 1,
           outline: "none",
           "&:focus-visible": {
             outline: "3px solid",
-            outlineColor: "success.main",
+            outlineColor: landingColors.green,
             outlineOffset: -3,
           },
           ...(reducedMotion && {
             overflowX: "auto",
             scrollSnapType: "x mandatory",
-            scrollPaddingInline: { xs: 2.5, sm: 4, lg: 5 },
+            scrollPaddingInline: { xs: 2.5, md: 4 },
             scrollbarWidth: "thin",
             overscrollBehaviorInline: "contain",
             WebkitOverflowScrolling: "touch",
@@ -661,7 +643,7 @@ export default function ActivityGallerySection() {
             data-pool-ready={isPoolReady}
             sx={{
               position: "relative",
-              height: "calc(var(--activity-card-width) * 0.75)",
+              height: "var(--activity-card-height)",
               opacity: isPoolReady ? 1 : 0.72,
               transition: "opacity 260ms ease-out",
               "@media (prefers-reduced-motion: reduce)": {

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   buildPendingPostingCsv,
+  getApprovalEntryPresentation,
   getRepaymentBorrowerName,
   getRepaymentReviewIssue,
   type RepaymentReviewEntry,
@@ -41,6 +42,25 @@ const entry: RepaymentReviewEntry = {
 };
 
 describe("Posting review", () => {
+  it("maps every supported approval entry type and handles legacy or unknown values", () => {
+    expect(getApprovalEntryPresentation("payment")).toEqual({
+      kind: "payment",
+      label: "Payment",
+    });
+    expect(getApprovalEntryPresentation("reversal")).toEqual({
+      kind: "reversal",
+      label: "Reversal",
+    });
+    expect(getApprovalEntryPresentation(undefined)).toEqual({
+      kind: "payment",
+      label: "Payment",
+    });
+    expect(getApprovalEntryPresentation("adjustment")).toEqual({
+      kind: "unknown",
+      label: "Unknown entry",
+    });
+  });
+
   it("uses the borrower attached to the posting, including a non-empty middle name", () => {
     expect(getRepaymentBorrowerName(entry.repayment)).toBe("Maria A. Cruz");
     expect(

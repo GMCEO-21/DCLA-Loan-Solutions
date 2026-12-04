@@ -15,6 +15,7 @@ import {
 import { formatRecordedTimestamp } from "@utils/dateTime";
 import {
   getRepaymentBorrowerName,
+  getApprovalEntryPresentation,
   getRepaymentReviewIssue,
   type RepaymentReviewEntry,
 } from "../approvalReview";
@@ -111,6 +112,29 @@ function PostingIdentity({ entry }: { entry: RepaymentReviewEntry }) {
   );
 }
 
+function EntryTypeChip({ operationType }: { operationType?: string | null }) {
+  const entry = getApprovalEntryPresentation(operationType);
+
+  return (
+    <Chip
+      label={entry.label}
+      size="small"
+      color={entry.kind === "reversal" ? "warning" : "default"}
+      variant="outlined"
+      data-testid={`entry-type-${entry.kind}`}
+      sx={{
+        flexShrink: 0,
+        bgcolor: "background.paper",
+        "& .MuiChip-label": {
+          whiteSpace: "nowrap",
+          wordBreak: "normal",
+          overflowWrap: "normal",
+        },
+      }}
+    />
+  );
+}
+
 function AmountMetric({
   label,
   value,
@@ -160,7 +184,18 @@ function DesktopReview({ entries }: { entries: RepaymentReviewEntry[] }) {
             <TableCell sx={{ width: "28%", minWidth: 220 }}>
               Borrower and posting
             </TableCell>
-            <TableCell sx={{ width: 80 }}>Entry</TableCell>
+            <TableCell
+              data-testid="entry-column-header"
+              sx={{
+                width: 112,
+                minWidth: 112,
+                whiteSpace: "nowrap",
+                wordBreak: "normal",
+                overflowWrap: "normal",
+              }}
+            >
+              Entry
+            </TableCell>
             <TableCell align="right" sx={{ whiteSpace: "nowrap" }}>
               Loan Payment
             </TableCell>
@@ -195,10 +230,18 @@ function DesktopReview({ entries }: { entries: RepaymentReviewEntry[] }) {
                 >
                   <PostingIdentity entry={entry} />
                 </TableCell>
-                <TableCell sx={{ verticalAlign: "top", borderBottom: 0 }}>
-                  {repayment.operationType === "reversal"
-                    ? "Reversal"
-                    : "Payment"}
+                <TableCell
+                  sx={{
+                    width: 112,
+                    minWidth: 112,
+                    verticalAlign: "top",
+                    borderBottom: 0,
+                    whiteSpace: "nowrap",
+                    wordBreak: "normal",
+                    overflowWrap: "normal",
+                  }}
+                >
+                  <EntryTypeChip operationType={repayment.operationType} />
                 </TableCell>
                 {[
                   amounts.loanPayment,
@@ -284,25 +327,15 @@ function CompactReview({ entries }: { entries: RepaymentReviewEntry[] }) {
                 display: "flex",
                 alignItems: "flex-start",
                 justifyContent: "space-between",
+                flexWrap: "wrap",
                 gap: 1,
                 mb: 1.5,
               }}
             >
-              <Box sx={{ minWidth: 0 }}>
+              <Box sx={{ flex: "1 1 220px", minWidth: 0 }}>
                 <PostingIdentity entry={entry} />
               </Box>
-              <Chip
-                label={
-                  repayment.operationType === "reversal"
-                    ? "Reversal"
-                    : "Payment"
-                }
-                size="small"
-                color={
-                  repayment.operationType === "reversal" ? "warning" : "primary"
-                }
-                variant="outlined"
-              />
+              <EntryTypeChip operationType={repayment.operationType} />
             </Box>
 
             <Box
