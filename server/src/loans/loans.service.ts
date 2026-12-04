@@ -1,12 +1,13 @@
 import {
   ConflictException,
+  ForbiddenException,
   Injectable,
   NotFoundException,
   BadRequestException,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import Decimal from 'decimal.js';
-import { EntityManager, Repository } from 'typeorm';
+import { EntityManager, QueryFailedError, Repository } from 'typeorm';
 import { Loan } from './loan.entity';
 import { Member } from '../members/entities/member.entity';
 import { Collection } from '../collections/entities/collection.entity';
@@ -14,6 +15,10 @@ import { CreateLoanDto } from './dto/create-loan.dto';
 import { UpdateLoanDto } from './dto/update-loan.dto';
 import { ReloanDto } from './dto/reloan.dto';
 import { ApplyLoanWaiverDto } from './dto/apply-loan-waiver.dto';
+import {
+  ApplyPenaltyWaiverPresetDto,
+  PenaltyWaiverPreviewDto,
+} from './dto/penalty-waiver-preset.dto';
 import { FindMemberLoansQueryDto } from './dto/find-member-loans-query.dto';
 import {
   LoanRepaymentSchedule,
@@ -695,6 +700,106 @@ export class LoansService {
     });
   }
 
+  private calculatePenaltyWaiver(
+    penaltyOutstanding: number,
+    penaltyPercentage: number,
+  ): number {
+    return moneyNumber(
+      decimal(penaltyOutstanding).mul(penaltyPercentage).div(100),
+    );
+  }
+
+  async previewPenaltyWaiver(
+    loanId: string,
+    penaltyPercentage: PenaltyWaiverPreviewDto['penaltyPercentage'],
+  ) {
+    const loan = await this.loanRepository.findOne({ where: { id: loanId } });
+    if (!loan) throw new NotFoundException(`Loan #${loanId} not found`);
+    this.requireActiveWaiverLoan(loan);
+    this.requireEligibleWaiverLoan(loan);
+    const { penaltyOutstanding } = this.getOutstandingWaiverBuckets(loan);
+    const waiverAmount = this.calculatePenaltyWaiver(
+      penaltyOutstanding,
+      penaltyPercentage,
+    );
+    return {
+      penaltyPercentage,
+      penaltyOutstanding,
+      waiverAmount,
+      remainingPenalty: moneyNumber(
+        decimal(penaltyOutstanding).sub(waiverAmount),
+      ),
+    };
+  }
+
+  async applyPenaltyWaiverPreset(
+    loanId: string,
+    dto: ApplyPenaltyWaiverPresetDto,
+    actorId?: string,
+  ) {
+    if (!actorId)
+      throw new ForbiddenException('An authenticated waiving user is required');
+
+    try {
+      // A request waiting on the loan lock must see the previous waiver commit.
+      const { waiver } = await this.loanRepository.manager.transaction(
+        'READ COMMITTED',
+        (manager) =>
+          this.applyWaiverWithinTransaction(loanId, dto, actorId, manager),
+      );
+      const penaltyOutstanding = moneyNumber(waiver.penaltyBasis);
+      const waiverAmount = moneyNumber(waiver.penaltyWaived);
+      return {
+        waiverId: waiver.id,
+        penaltyPercentage: waiver.penaltyPercentage,
+        penaltyOutstanding,
+        waiverAmount,
+        remainingPenalty: moneyNumber(
+          decimal(penaltyOutstanding).sub(waiverAmount),
+        ),
+      };
+    } catch (error) {
+      // Concurrent attempts to reuse a key on different loans lock different rows.
+      if (error instanceof QueryFailedError) {
+        const driverError = error.driverError as {
+          code?: string;
+          constraint?: string;
+        };
+        if (
+          driverError.code === '23505' &&
+          driverError.constraint === 'UQ_loan_waiver_request_id'
+        ) {
+          throw this.penaltyWaiverRequestConflict();
+        }
+      }
+      throw error;
+    }
+  }
+
+  private penaltyWaiverRequestConflict(): ConflictException {
+    return new ConflictException({
+      code: 'PENALTY_WAIVER_REQUEST_CONFLICT',
+      message:
+        'This waiver request ID has already been used for a different confirmation.',
+    });
+  }
+
+  private requireActiveWaiverLoan(loan: Loan): void {
+    if (loan.status !== 'active') {
+      throw new BadRequestException(
+        'Waiver can only be applied to active loans',
+      );
+    }
+  }
+
+  private requireEligibleWaiverLoan(loan: Loan): void {
+    if (!this.loanChargePolicyService.isEligible(loan)) {
+      throw new BadRequestException(
+        'Legacy loans are not eligible for automated charge waivers',
+      );
+    }
+  }
+
   async applyWaiver(loanId: string, dto: ApplyLoanWaiverDto, actorId?: string) {
     return this.loanRepository.manager.transaction((manager) =>
       this.applyWaiverWithinTransaction(loanId, dto, actorId, manager),
@@ -703,7 +808,7 @@ export class LoansService {
 
   private async applyWaiverWithinTransaction(
     loanId: string,
-    dto: ApplyLoanWaiverDto,
+    dto: ApplyLoanWaiverDto | ApplyPenaltyWaiverPresetDto,
     actorId: string | undefined,
     manager: EntityManager,
   ) {
@@ -719,25 +824,59 @@ export class LoansService {
       relations: ['borrower'],
     });
     if (!loan) throw new NotFoundException(`Loan #${loanId} not found`);
-    if (loan.status !== 'active') {
-      throw new BadRequestException(
-        'Waiver can only be applied to active loans',
-      );
-    }
-
-    const requestedPastDueInterestWaiver = moneyNumber(
-      dto.pastDueInterestWaiver,
-    );
-    const requestedPenaltyWaiver = moneyNumber(dto.penaltyWaiver);
-
-    if (requestedPastDueInterestWaiver <= 0 && requestedPenaltyWaiver <= 0) {
-      throw new BadRequestException(
-        'At least one waiver amount must be greater than 0',
-      );
+    const preset = 'penaltyPercentage' in dto;
+    const reason = dto.reason?.trim() || null;
+    if (preset) {
+      // Check replay before current status and balance; the first waiver may have closed the loan.
+      const existing = await waiverRepository.findOne({
+        where: { requestId: dto.requestId },
+      });
+      if (existing) {
+        if (
+          existing.loanId !== loan.id ||
+          existing.waivedById !== actorId ||
+          existing.penaltyPercentage !== dto.penaltyPercentage ||
+          !decimal(existing.penaltyBasis).eq(dto.expectedPenaltyOutstanding) ||
+          existing.reason !== reason
+        ) {
+          throw this.penaltyWaiverRequestConflict();
+        }
+        return {
+          loan,
+          waiver: existing,
+          ...this.getOutstandingWaiverBuckets(loan),
+        };
+      }
     }
 
     const { pastDueInterestOutstanding, penaltyOutstanding } =
       this.getOutstandingWaiverBuckets(loan);
+    if (
+      preset &&
+      !decimal(penaltyOutstanding).eq(dto.expectedPenaltyOutstanding)
+    ) {
+      throw new ConflictException({
+        code: 'PENALTY_WAIVER_PREVIEW_STALE',
+        message:
+          'The unpaid penalty changed. Review the refreshed preview before confirming.',
+      });
+    }
+    this.requireActiveWaiverLoan(loan);
+
+    const requestedPastDueInterestWaiver = preset
+      ? 0
+      : moneyNumber(dto.pastDueInterestWaiver);
+    const requestedPenaltyWaiver = preset
+      ? this.calculatePenaltyWaiver(penaltyOutstanding, dto.penaltyPercentage)
+      : moneyNumber(dto.penaltyWaiver);
+
+    if (requestedPastDueInterestWaiver <= 0 && requestedPenaltyWaiver <= 0) {
+      throw new BadRequestException(
+        preset
+          ? 'This preset does not produce a positive waiver amount.'
+          : 'At least one waiver amount must be greater than 0',
+      );
+    }
 
     if (requestedPastDueInterestWaiver > pastDueInterestOutstanding) {
       throw new BadRequestException(
@@ -753,12 +892,7 @@ export class LoansService {
       );
     }
 
-    const policyEligible = this.loanChargePolicyService.isEligible(loan);
-    if (!policyEligible) {
-      throw new BadRequestException(
-        'Legacy loans are not eligible for automated charge waivers',
-      );
-    }
+    this.requireEligibleWaiverLoan(loan);
     const beforeContractualBalance = Number(loan.balance || 0);
     const beforeBalance = this.roundCurrency(
       beforeContractualBalance +
@@ -769,14 +903,19 @@ export class LoansService {
       requestedPastDueInterestWaiver + requestedPenaltyWaiver,
     );
 
-    loan.pastDueInterestWaived = moneyNumber(
-      decimal(loan.pastDueInterestWaived).add(requestedPastDueInterestWaiver),
-    );
+    if (!preset) {
+      loan.pastDueInterestWaived = moneyNumber(
+        decimal(loan.pastDueInterestWaived).add(requestedPastDueInterestWaiver),
+      );
+    }
     loan.penaltyWaived = moneyNumber(
       decimal(loan.penaltyWaived).add(requestedPenaltyWaiver),
     );
     const remainingCharges = this.getOutstandingWaiverBuckets(loan);
-    if (loan.balance === 0 && remainingCharges.totalOutstanding === 0) {
+    if (
+      beforeContractualBalance === 0 &&
+      remainingCharges.totalOutstanding === 0
+    ) {
       loan.status = 'paid';
     }
 
@@ -790,9 +929,14 @@ export class LoansService {
       penaltyWaived: this.roundCurrency(requestedPenaltyWaiver),
       totalWaived,
       waivedById: actorId ?? null,
-      reason: dto.reason?.trim() || null,
+      reason,
       beforeBalance: this.roundCurrency(beforeBalance),
       afterBalance,
+      ...(preset && {
+        requestId: dto.requestId,
+        penaltyPercentage: dto.penaltyPercentage,
+        penaltyBasis: penaltyOutstanding,
+      }),
     });
     const savedWaiver = await waiverRepository.save(waiver);
 

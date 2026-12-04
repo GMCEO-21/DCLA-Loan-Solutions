@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { isAxiosError } from "axios";
 import {
   Alert,
   Box,
@@ -10,6 +11,7 @@ import {
   DialogContentText,
   DialogTitle,
   IconButton,
+  MenuItem,
   Paper,
   Snackbar,
   Table,
@@ -24,12 +26,23 @@ import {
 import { Close, History, Percent, Refresh, Sync } from "@mui/icons-material";
 import DashboardLayout from "@components/layout/PrivateLayout";
 import PageLoadingSkeleton from "@components/common/PageLoadingSkeleton";
+import { getApiErrorMessage } from "@utils/apiError";
 import { LoansAPI } from "../api";
 import type {
   ApplyLoanWaiverPayload,
+  ApplyPenaltyWaiverPresetPayload,
   LoanWaiver,
   LoanWaiverCandidate,
+  PenaltyWaiverPercentage,
+  PenaltyWaiverPreview,
 } from "../types";
+
+const penaltyPresets = [
+  { percentage: 25, label: "25% penalty waiver" },
+  { percentage: 50, label: "50% penalty waiver" },
+  { percentage: 75, label: "75% penalty waiver" },
+  { percentage: 100, label: "Full penalty waiver" },
+] as const;
 
 const formatCurrency = (value: number) =>
   `PHP ${Number(value || 0).toLocaleString(undefined, {
@@ -55,6 +68,7 @@ export default function LoanWaiversPage() {
   const [error, setError] = useState<string | null>(null);
   const [search, setSearch] = useState("");
   const [submitting, setSubmitting] = useState(false);
+  const submissionInFlight = useRef(false);
   const [sweeping, setSweeping] = useState(false);
   const [selected, setSelected] = useState<LoanWaiverCandidate | null>(null);
   const [form, setForm] = useState({
@@ -62,6 +76,14 @@ export default function LoanWaiversPage() {
     penaltyWaiver: "",
     reason: "",
   });
+  const [penaltyPercentage, setPenaltyPercentage] =
+    useState<PenaltyWaiverPercentage | null>(null);
+  const [preview, setPreview] = useState<PenaltyWaiverPreview | null>(null);
+  const [previewError, setPreviewError] = useState("");
+  const [previewRefresh, setPreviewRefresh] = useState(0);
+  const [presetNotice, setPresetNotice] = useState("");
+  const [pendingPreset, setPendingPreset] =
+    useState<ApplyPenaltyWaiverPresetPayload | null>(null);
   const [historyState, setHistoryState] = useState<{
     open: boolean;
     loading: boolean;
@@ -77,6 +99,7 @@ export default function LoanWaiversPage() {
     open: boolean;
     message: string;
     severity: "success" | "error";
+    historyLoan?: LoanWaiverCandidate;
   }>({ open: false, message: "", severity: "success" });
 
   const showSnackbar = useCallback(
@@ -116,9 +139,40 @@ export default function LoanWaiversPage() {
     });
   }, [candidates, search]);
 
-  const closeWaiverDialog = () => {
+  const selectedLoanId = selected?.id;
+  useEffect(() => {
+    if (!selectedLoanId || penaltyPercentage === null) return;
+    let current = true;
+    void LoansAPI.previewPenaltyWaiver(selectedLoanId, penaltyPercentage)
+      .then((result) => {
+        if (current) setPreview(result);
+      })
+      .catch((cause: unknown) => {
+        if (current) setPreviewError(getApiErrorMessage(cause));
+      });
+    return () => {
+      current = false;
+    };
+  }, [selectedLoanId, penaltyPercentage, previewRefresh]);
+
+  const resetWaiverDialog = () => {
     setSelected(null);
     setForm({ pastDueInterestWaiver: "", penaltyWaiver: "", reason: "" });
+    setPenaltyPercentage(null);
+    setPreview(null);
+    setPreviewError("");
+    setPresetNotice("");
+    setPendingPreset(null);
+  };
+
+  const closeWaiverDialog = () => {
+    if (!submissionInFlight.current && !pendingPreset) resetWaiverDialog();
+  };
+
+  const refreshPreview = () => {
+    setPreview(null);
+    setPreviewError("");
+    setPreviewRefresh((value) => value + 1);
   };
 
   const closeHistoryDialog = () => {
@@ -135,7 +189,7 @@ export default function LoanWaiversPage() {
   };
 
   const handleApplyWaiver = async () => {
-    if (!selected) return;
+    if (!selected || submissionInFlight.current) return;
 
     const pastDueInterestWaiver = Number(form.pastDueInterestWaiver || 0);
     const penaltyWaiver = Number(form.penaltyWaiver || 0);
@@ -164,18 +218,91 @@ export default function LoanWaiversPage() {
       reason: form.reason.trim() || undefined,
     };
 
+    submissionInFlight.current = true;
     setSubmitting(true);
     try {
       await LoansAPI.applyWaiver(selected.id, payload);
       showSnackbar("Waiver applied successfully.");
-      closeWaiverDialog();
+      resetWaiverDialog();
       await fetchCandidates();
     } catch {
       showSnackbar("Failed to apply waiver.", "error");
     } finally {
+      submissionInFlight.current = false;
       setSubmitting(false);
     }
   };
+
+  const handleApplyPreset = async () => {
+    if (!selected || submissionInFlight.current) return;
+    let payload = pendingPreset;
+    if (!payload) {
+      const reason = form.reason.trim();
+      if (
+        !preview ||
+        preview.penaltyPercentage !== penaltyPercentage ||
+        preview.waiverAmount <= 0 ||
+        !reason
+      )
+        return;
+      payload = {
+        penaltyPercentage: preview.penaltyPercentage,
+        expectedPenaltyOutstanding: preview.penaltyOutstanding,
+        requestId: crypto.randomUUID(),
+        reason,
+      };
+    }
+    submissionInFlight.current = true;
+    setSubmitting(true);
+    setPendingPreset(payload);
+    setPresetNotice("");
+    try {
+      await LoansAPI.applyPenaltyWaiverPreset(selected.id, payload);
+      setSnackbar({
+        open: true,
+        severity: "success",
+        message: "Penalty waiver applied successfully.",
+        historyLoan: selected,
+      });
+      resetWaiverDialog();
+      await fetchCandidates();
+    } catch (cause) {
+      const response = isAxiosError<{ code?: string }>(cause)
+        ? cause.response
+        : undefined;
+      const code = response?.data?.code;
+      if (code === "PENALTY_WAIVER_PREVIEW_STALE") {
+        setPendingPreset(null);
+        setPresetNotice(
+          "The unpaid penalty changed. Review the new preview and confirm again.",
+        );
+        refreshPreview();
+      } else if (
+        response &&
+        [400, 403, 404, 409, 422].includes(response.status)
+      ) {
+        setPendingPreset(null);
+        setPresetNotice(getApiErrorMessage(cause));
+        refreshPreview();
+      } else {
+        // The server may have committed. Reuse the same payload and request ID.
+        setPresetNotice(
+          "The confirmation result is unknown. Retry this same confirmation.",
+        );
+      }
+    } finally {
+      submissionInFlight.current = false;
+      setSubmitting(false);
+    }
+  };
+
+  const usingPreset = penaltyPercentage !== null;
+  const confirmationLocked = submitting || pendingPreset !== null;
+  const canConfirmPreset =
+    pendingPreset !== null ||
+    (preview?.penaltyPercentage === penaltyPercentage &&
+      preview.waiverAmount > 0 &&
+      form.reason.trim().length > 0);
 
   const handleOpenHistory = async (entry: LoanWaiverCandidate) => {
     setHistoryState({
@@ -450,6 +577,7 @@ export default function LoanWaiversPage() {
             <IconButton
               aria-label="Close apply waiver dialog"
               onClick={closeWaiverDialog}
+              disabled={confirmationLocked}
               sx={{ width: 44, height: 44 }}
             >
               <Close />
@@ -457,7 +585,7 @@ export default function LoanWaiversPage() {
           </DialogTitle>
           <DialogContent>
             <DialogContentText sx={{ mb: 2 }}>
-              Enter the waiver amounts for the selected loan.
+              Choose a penalty preset or enter a manual waiver amount.
             </DialogContentText>
 
             {selected && (
@@ -480,46 +608,134 @@ export default function LoanWaiversPage() {
                   Available Past Due Interest:{" "}
                   {formatCurrency(selected.pastDueInterestOutstanding)}
                 </Typography>
-                <Typography variant="body2" color="text.secondary">
-                  Available Penalty:{" "}
-                  {formatCurrency(selected.penaltyOutstanding)}
-                </Typography>
+                {!usingPreset && (
+                  <Typography variant="body2" color="text.secondary">
+                    Available Penalty:{" "}
+                    {formatCurrency(selected.penaltyOutstanding)}
+                  </Typography>
+                )}
               </Box>
             )}
 
             <TextField
               fullWidth
-              type="number"
-              label="Past Due Interest Waiver"
-              value={form.pastDueInterestWaiver}
-              onChange={(event) =>
-                setForm((prev) => ({
-                  ...prev,
-                  pastDueInterestWaiver: event.target.value,
-                }))
+              select
+              label="Waiver method"
+              value={
+                penaltyPercentage === null
+                  ? "manual"
+                  : String(penaltyPercentage)
               }
+              disabled={confirmationLocked}
+              onChange={(event) => {
+                const value = event.target.value;
+                const preset = penaltyPresets.find(
+                  ({ percentage }) => String(percentage) === value,
+                );
+                setPenaltyPercentage(preset?.percentage ?? null);
+                setPreview(null);
+                setPreviewError("");
+                setPresetNotice("");
+              }}
               sx={{ mb: 2 }}
-            />
+            >
+              <MenuItem value="manual">Manual amounts</MenuItem>
+              {penaltyPresets.map(({ percentage, label }) => (
+                <MenuItem key={percentage} value={String(percentage)}>
+                  {label}
+                </MenuItem>
+              ))}
+            </TextField>
 
-            <TextField
-              fullWidth
-              type="number"
-              label="Penalty Waiver"
-              value={form.penaltyWaiver}
-              onChange={(event) =>
-                setForm((prev) => ({
-                  ...prev,
-                  penaltyWaiver: event.target.value,
-                }))
-              }
-              sx={{ mb: 2 }}
-            />
+            {usingPreset ? (
+              <Box sx={{ mb: 2 }}>
+                {presetNotice && (
+                  <Alert severity="warning" sx={{ mb: 1 }}>
+                    {presetNotice}
+                  </Alert>
+                )}
+                {previewError ? (
+                  <Alert
+                    severity="error"
+                    action={
+                      <Button color="inherit" onClick={refreshPreview}>
+                        Retry preview
+                      </Button>
+                    }
+                  >
+                    {previewError}
+                  </Alert>
+                ) : preview ? (
+                  <>
+                    <Typography>
+                      Current unpaid penalty:{" "}
+                      {formatCurrency(preview.penaltyOutstanding)}
+                    </Typography>
+                    <Typography>
+                      Penalty to waive: {formatCurrency(preview.waiverAmount)}
+                    </Typography>
+                    <Typography>
+                      Remaining penalty:{" "}
+                      {formatCurrency(preview.remainingPenalty)}
+                    </Typography>
+                    {preview.waiverAmount <= 0 && (
+                      <Alert severity="info" sx={{ mt: 1 }}>
+                        This preset produces no waiver amount.
+                      </Alert>
+                    )}
+                  </>
+                ) : (
+                  <Typography role="status">
+                    Loading penalty preview…
+                  </Typography>
+                )}
+                <Typography
+                  variant="body2"
+                  color="text.secondary"
+                  sx={{ mt: 1 }}
+                >
+                  This preset applies only to unpaid penalties.
+                </Typography>
+              </Box>
+            ) : (
+              <>
+                <TextField
+                  fullWidth
+                  type="number"
+                  label="Past Due Interest Waiver"
+                  value={form.pastDueInterestWaiver}
+                  onChange={(event) =>
+                    setForm((prev) => ({
+                      ...prev,
+                      pastDueInterestWaiver: event.target.value,
+                    }))
+                  }
+                  sx={{ mb: 2 }}
+                />
+                <TextField
+                  fullWidth
+                  type="number"
+                  label="Penalty Waiver"
+                  value={form.penaltyWaiver}
+                  onChange={(event) =>
+                    setForm((prev) => ({
+                      ...prev,
+                      penaltyWaiver: event.target.value,
+                    }))
+                  }
+                  sx={{ mb: 2 }}
+                />
+              </>
+            )}
 
             <TextField
               fullWidth
               multiline
               minRows={2}
-              label="Reason (optional)"
+              label={usingPreset ? "Reason" : "Reason (optional)"}
+              required={usingPreset}
+              disabled={confirmationLocked}
+              inputProps={{ maxLength: 1000 }}
               value={form.reason}
               onChange={(event) =>
                 setForm((prev) => ({ ...prev, reason: event.target.value }))
@@ -527,13 +743,19 @@ export default function LoanWaiversPage() {
             />
           </DialogContent>
           <DialogActions sx={{ p: 3, gap: 1 }}>
-            <Button onClick={closeWaiverDialog} sx={{ color: "#64748b" }}>
+            <Button
+              onClick={closeWaiverDialog}
+              disabled={confirmationLocked}
+              sx={{ color: "#64748b" }}
+            >
               Cancel
             </Button>
             <Button
               variant="contained"
-              disabled={submitting}
-              onClick={() => void handleApplyWaiver()}
+              disabled={submitting || (usingPreset && !canConfirmPreset)}
+              onClick={() =>
+                void (usingPreset ? handleApplyPreset() : handleApplyWaiver())
+              }
               sx={{
                 background: "linear-gradient(135deg, #10b981 0%, #059669 100%)",
                 "&:hover": {
@@ -542,7 +764,7 @@ export default function LoanWaiversPage() {
                 },
               }}
             >
-              Apply
+              {pendingPreset && !submitting ? "Retry confirmation" : "Apply"}
             </Button>
           </DialogActions>
         </Dialog>
@@ -605,6 +827,20 @@ export default function LoanWaiversPage() {
                         </TableCell>
                         <TableCell align="right">
                           {formatCurrency(row.penaltyWaived)}
+                          {row.penaltyPercentage != null &&
+                            row.penaltyBasis != null && (
+                              <Typography
+                                variant="caption"
+                                display="block"
+                                color="text.secondary"
+                              >
+                                {row.penaltyPercentage === 100
+                                  ? "Full penalty waiver"
+                                  : `${row.penaltyPercentage}% penalty waiver`}
+                                {" · "}
+                                {formatCurrency(row.penaltyBasis)} reviewed
+                              </Typography>
+                            )}
                         </TableCell>
                         <TableCell align="right">
                           {formatCurrency(row.totalWaived)}
@@ -636,7 +872,7 @@ export default function LoanWaiversPage() {
 
         <Snackbar
           open={snackbar.open}
-          autoHideDuration={4000}
+          autoHideDuration={snackbar.historyLoan ? null : 4000}
           onClose={() => setSnackbar((prev) => ({ ...prev, open: false }))}
           anchorOrigin={{ vertical: "bottom", horizontal: "right" }}
         >
@@ -644,6 +880,34 @@ export default function LoanWaiversPage() {
             onClose={() => setSnackbar((prev) => ({ ...prev, open: false }))}
             severity={snackbar.severity}
             sx={{ width: "100%" }}
+            action={
+              snackbar.historyLoan && (
+                <>
+                  <Button
+                    color="inherit"
+                    size="small"
+                    onClick={() => {
+                      const loan = snackbar.historyLoan;
+                      if (!loan) return;
+                      setSnackbar((prev) => ({ ...prev, open: false }));
+                      void handleOpenHistory(loan);
+                    }}
+                  >
+                    View history
+                  </Button>
+                  <IconButton
+                    aria-label="Dismiss confirmation"
+                    color="inherit"
+                    size="small"
+                    onClick={() =>
+                      setSnackbar((prev) => ({ ...prev, open: false }))
+                    }
+                  >
+                    <Close fontSize="small" />
+                  </IconButton>
+                </>
+              )
+            }
           >
             {snackbar.message}
           </Alert>

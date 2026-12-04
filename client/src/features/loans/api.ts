@@ -2,6 +2,8 @@ import api from "@utils/api";
 import type {
   ApplyLoanWaiverPayload,
   ApplyLoanWaiverResponse,
+  ApplyPenaltyWaiverPresetPayload,
+  ApplyPenaltyWaiverPresetResponse,
   CreateLoanData,
   Loan,
   MemberLoansQuery,
@@ -12,8 +14,12 @@ import type {
   LoanRepaymentScheduleRow,
   LoanChargeBreakdown,
   LoanChargeSweepResponse,
+  PenaltyWaiverPercentage,
+  PenaltyWaiverPreview,
   UpdateLoanTermData,
 } from "./types";
+
+const penaltyWaiverRequestTimeout = 15_000;
 
 export const LoansAPI = {
   getAll: async (): Promise<Loan[]> => {
@@ -80,6 +86,29 @@ export const LoansAPI = {
     payload: ApplyLoanWaiverPayload,
   ): Promise<ApplyLoanWaiverResponse> => {
     const res = await api.post(`/loans/${loanId}/waivers`, payload);
+    return res.data;
+  },
+
+  previewPenaltyWaiver: async (
+    loanId: string,
+    penaltyPercentage: PenaltyWaiverPercentage,
+  ): Promise<PenaltyWaiverPreview> => {
+    const res = await api.get(`/loans/${loanId}/waivers/penalty-preview`, {
+      params: { penaltyPercentage },
+      timeout: penaltyWaiverRequestTimeout,
+    });
+    return res.data;
+  },
+
+  applyPenaltyWaiverPreset: async (
+    loanId: string,
+    payload: ApplyPenaltyWaiverPresetPayload,
+  ): Promise<ApplyPenaltyWaiverPresetResponse> => {
+    const res = await api.post(
+      `/loans/${loanId}/waivers/penalty-presets`,
+      payload,
+      { timeout: penaltyWaiverRequestTimeout },
+    );
     return res.data;
   },
 
