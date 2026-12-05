@@ -1,7 +1,7 @@
 import { Test, TestingModule } from '@nestjs/testing';
 import { aggregateLoanConditions, MembersService } from './members.service';
 import { getRepositoryToken } from '@nestjs/typeorm';
-import { DataSource, In } from 'typeorm';
+import { DataSource, In, QueryFailedError } from 'typeorm';
 import { Member } from './entities/member.entity';
 import { Center } from '../centers/entities/center.entity';
 import { Loan } from '../loans/loan.entity';
@@ -210,6 +210,23 @@ describe('MembersService', () => {
     });
     expect(manager.delete).toHaveBeenCalledTimes(1);
     expect(manager.delete).toHaveBeenCalledWith(Member, { id: 'member-1' });
+  });
+
+  it('returns a conflict when the insurance membership foreign key blocks deletion', async () => {
+    manager.delete.mockRejectedValue(
+      new QueryFailedError(
+        'DELETE FROM "member"',
+        [],
+        Object.assign(new Error('Foreign key violation'), {
+          code: '23503',
+          constraint: 'FK_insurance_membership_member',
+        }),
+      ),
+    );
+
+    await expect(service.remove('member-1')).rejects.toThrow(
+      'Member cannot be deleted because insurance records exist',
+    );
   });
 
   it('preserves the not-found behavior', async () => {

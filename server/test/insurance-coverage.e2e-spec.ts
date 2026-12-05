@@ -1,0 +1,449 @@
+import { randomUUID } from 'node:crypto';
+import { INestApplication, ValidationPipe } from '@nestjs/common';
+import { Test } from '@nestjs/testing';
+import { getRepositoryToken } from '@nestjs/typeorm';
+import type { NextFunction, Request, Response } from 'express';
+import * as request from 'supertest';
+import type { App } from 'supertest/types';
+import { DataSource, QueryRunner } from 'typeorm';
+import { ROLE, type RoleName } from '../src/auth/roles.constants';
+import { RolesGuard } from '../src/auth/roles.guard';
+import { Center } from '../src/centers/entities/center.entity';
+import { Collection } from '../src/collections/entities/collection.entity';
+import * as businessDate from '../src/common/financial-business-date';
+import { InsuranceCoverageTerm } from '../src/insurance/entities/insurance-coverage-term.entity';
+import { InsuranceMembership } from '../src/insurance/entities/insurance-membership.entity';
+import { InsuranceController } from '../src/insurance/insurance.controller';
+import { InsuranceService } from '../src/insurance/insurance.service';
+import { LoanWaiver } from '../src/loans/entities/loan-waiver.entity';
+import { Loan } from '../src/loans/loan.entity';
+import { Member } from '../src/members/entities/member.entity';
+import { CreateInsuranceCoverage1796400000000 } from '../src/migrations/1796400000000-CreateInsuranceCoverage';
+import { CollectionBatch } from '../src/repayments/entities/collection-batch.entity';
+import { LoanRepaymentAllocation } from '../src/repayments/entities/loan-repayment-allocation.entity';
+import { LoanRepaymentSchedule } from '../src/repayments/entities/loan-repayment-schedule.entity';
+import { Repayment } from '../src/repayments/repayment.entity';
+import { Role } from '../src/roles/role.entity';
+import { Savings } from '../src/savings/savings.entity';
+import { User } from '../src/users/user.entity';
+
+jest.setTimeout(30_000);
+
+const testDatabaseUrl = process.env.TEST_DATABASE_URL;
+const insuranceTestsEnabled =
+  process.env.RUN_INSURANCE_COVERAGE_TESTS === 'true';
+if (insuranceTestsEnabled && !testDatabaseUrl) {
+  throw new Error(
+    'RUN_INSURANCE_COVERAGE_TESTS requires an isolated TEST_DATABASE_URL',
+  );
+}
+
+const describeWithPostgres = insuranceTestsEnabled ? describe : describe.skip;
+
+describeWithPostgres('Insurance coverage against isolated PostgreSQL', () => {
+  const schema = `insurance_e2e_${randomUUID().replaceAll('-', '')}`;
+  const migration = new CreateInsuranceCoverage1796400000000();
+  const centerId = randomUUID();
+  const otherCenterId = randomUUID();
+  const memberId = randomUUID();
+  const unassignedMemberId = randomUUID();
+  const otherMemberId = randomUUID();
+  const uninsuredMemberId = randomUUID();
+  // Manila is already April 6, the first day of the renewal reminder.
+  const fixedTime = new Date('2027-04-05T16:30:00.000Z');
+  const asOf = '2027-04-06';
+  const latestTerm = {
+    id: randomUUID(),
+    enrolledOn: '2026-12-04',
+    validUntil: '2027-06-04',
+    suspendedOn: null,
+    recordedPremium: '400.25',
+    status: 'Active',
+    showRenewalReminder: true,
+  };
+  const previousTerm = {
+    id: randomUUID(),
+    enrolledOn: '2026-09-01',
+    validUntil: '2027-03-01',
+    suspendedOn: '2026-12-04',
+    recordedPremium: null,
+    status: 'Suspended',
+    showRenewalReminder: false,
+  };
+  const memberRow = {
+    memberId,
+    borrowerName: 'Ada Dela Cruz',
+    centerId,
+    centerName: 'Mabini Center',
+    membershipNumber: 'INS-0104',
+    latestTerm,
+  };
+  const unassignedRow = {
+    memberId: unassignedMemberId,
+    borrowerName: 'Ben Ramos',
+    centerId: null,
+    centerName: null,
+    membershipNumber: 'INS-0127',
+    latestTerm: null,
+  };
+  const otherRow = {
+    memberId: otherMemberId,
+    borrowerName: 'Cora Vega',
+    centerId: otherCenterId,
+    centerName: 'Riverside Center',
+    membershipNumber: 'INS-0138',
+    latestTerm: null,
+  };
+  const listPath = '/api/insurance';
+  const termPath = (id: string = memberId) => `${listPath}/${id}/terms`;
+
+  let dataSource: DataSource;
+  let queryRunner: QueryRunner;
+  let app: INestApplication<App>;
+  let schemaCreated = false;
+
+  const get = (path: string, role: RoleName = ROLE.Manager) =>
+    request(app.getHttpServer()).get(path).set('x-test-role', role);
+
+  async function insertTerm({
+    id = randomUUID(),
+    borrowerId = memberId,
+    enrolledOn = '2026-12-04',
+    validUntil = '2027-06-04',
+    suspendedOn = null,
+    premium = null,
+  }: {
+    id?: string;
+    borrowerId?: string;
+    enrolledOn?: string;
+    validUntil?: string;
+    suspendedOn?: string | null;
+    premium?: string | null;
+  } = {}): Promise<void> {
+    await queryRunner.query(
+      `INSERT INTO "insurance_coverage_term"
+       ("id", "memberId", "enrolledOn", "validUntil", "suspendedOn", "recordedPremium")
+       VALUES ($1, $2, $3, $4, $5, $6)`,
+      [id, borrowerId, enrolledOn, validUntil, suspendedOn, premium],
+    );
+  }
+
+  beforeAll(async () => {
+    dataSource = await new DataSource({
+      type: 'postgres',
+      url: testDatabaseUrl,
+      schema,
+      synchronize: false,
+      migrationsRun: false,
+      installExtensions: false,
+      entities: [
+        Center,
+        Collection,
+        CollectionBatch,
+        InsuranceCoverageTerm,
+        InsuranceMembership,
+        Loan,
+        LoanRepaymentAllocation,
+        LoanRepaymentSchedule,
+        LoanWaiver,
+        Member,
+        Repayment,
+        Role,
+        Savings,
+        User,
+      ],
+    }).initialize();
+    queryRunner = dataSource.createQueryRunner();
+    await queryRunner.connect();
+    await queryRunner.query(`CREATE SCHEMA "${schema}"`);
+    schemaCreated = true;
+    await queryRunner.query(`SET search_path TO "${schema}"`);
+    // Satisfy the migration's UUID default inside the disposable schema.
+    await queryRunner.query(`
+      CREATE FUNCTION uuid_generate_v4() RETURNS uuid
+      LANGUAGE sql AS $$ SELECT pg_catalog.gen_random_uuid() $$
+    `);
+    await queryRunner.query(`
+      CREATE TABLE "center" (
+        "id" uuid PRIMARY KEY,
+        "name" text NOT NULL
+      )
+    `);
+    await queryRunner.query(`
+      CREATE TABLE "member" (
+        "id" uuid PRIMARY KEY,
+        "centerId" uuid REFERENCES "center" ("id"),
+        "firstName" text NOT NULL,
+        "lastName" text NOT NULL,
+        "contactNumber" text NOT NULL DEFAULT 'private-test-phone',
+        "address" text NOT NULL DEFAULT 'private-test-address',
+        "birthDate" timestamp NOT NULL DEFAULT TIMESTAMP '1980-01-01'
+      )
+    `);
+    await queryRunner.query(
+      `INSERT INTO "center" ("id", "name")
+       VALUES ($1, 'Mabini Center'), ($2, 'Riverside Center')`,
+      [centerId, otherCenterId],
+    );
+    await queryRunner.query(
+      `INSERT INTO "member" ("id", "centerId", "firstName", "lastName") VALUES
+        ($1, $5, 'Ada', 'Dela Cruz'),
+        ($2, NULL, 'Ben', 'Ramos'),
+        ($3, $6, 'Cora', 'Vega'),
+        ($4, $5, 'Eli', 'Pineda')`,
+      [
+        memberId,
+        unassignedMemberId,
+        otherMemberId,
+        uninsuredMemberId,
+        centerId,
+        otherCenterId,
+      ],
+    );
+    await migration.up(queryRunner);
+    await queryRunner.query(
+      `INSERT INTO "insurance_membership" ("memberId", "membershipNumber")
+       VALUES ($2, 'INS-0127'), ($3, 'INS-0138'), ($1, 'INS-0104')`,
+      [memberId, unassignedMemberId, otherMemberId],
+    );
+    await insertTerm({
+      ...latestTerm,
+      premium: latestTerm.recordedPremium,
+    });
+    await insertTerm(previousTerm);
+
+    const actualBusinessDate = businessDate.getFinancialBusinessDate;
+    jest
+      .spyOn(businessDate, 'getFinancialBusinessDate')
+      .mockImplementation((at) => actualBusinessDate(at ?? fixedTime));
+
+    const moduleRef = await Test.createTestingModule({
+      controllers: [InsuranceController],
+      providers: [
+        InsuranceService,
+        RolesGuard,
+        {
+          provide: getRepositoryToken(InsuranceMembership),
+          useValue: dataSource.getRepository(InsuranceMembership),
+        },
+        {
+          provide: getRepositoryToken(InsuranceCoverageTerm),
+          useValue: dataSource.getRepository(InsuranceCoverageTerm),
+        },
+      ],
+    }).compile();
+    app = moduleRef.createNestApplication<INestApplication<App>>();
+    app.use((req: Request, _res: Response, next: NextFunction) => {
+      // Supply test identities while exercising the repository's real role guard.
+      req.user = { role: req.get('x-test-role') };
+      next();
+    });
+    app.useGlobalGuards(moduleRef.get(RolesGuard));
+    app.useGlobalPipes(
+      new ValidationPipe({
+        transform: true,
+        whitelist: true,
+        forbidNonWhitelisted: true,
+      }),
+    );
+    app.setGlobalPrefix('api');
+    await app.init();
+  });
+
+  afterAll(async () => {
+    jest.restoreAllMocks();
+    try {
+      await app?.close();
+    } finally {
+      try {
+        if (schemaCreated) {
+          await queryRunner.query(`DROP SCHEMA "${schema}" CASCADE`);
+        }
+      } finally {
+        await queryRunner?.release();
+        if (dataSource?.isInitialized) await dataSource.destroy();
+      }
+    }
+  });
+
+  it.each([
+    ['expiry before enrollment', { validUntil: '2026-12-03' }, 'dates'],
+    ['suspension before enrollment', { suspendedOn: '2026-12-03' }, 'dates'],
+    ['infinite end date', { validUntil: 'infinity' }, 'dates'],
+    ['negative premium', { premium: '-0.01' }, 'premium'],
+    ['NaN premium', { premium: 'NaN' }, 'premium'],
+  ])('rejects %s at the database boundary', async (_case, term, constraint) => {
+    await expect(insertTerm(term)).rejects.toMatchObject({
+      driverError: {
+        code: '23514',
+        constraint: `CHK_insurance_coverage_term_${constraint}`,
+      },
+    });
+  });
+
+  it('rejects orphaned memberships and terms and protects insured members from deletion', async () => {
+    await expect(
+      queryRunner.query(
+        `INSERT INTO "insurance_membership" ("memberId", "membershipNumber")
+         VALUES ($1, 'INS-ORPHAN')`,
+        [randomUUID()],
+      ),
+    ).rejects.toMatchObject({
+      driverError: {
+        code: '23503',
+        constraint: 'FK_insurance_membership_member',
+      },
+    });
+    await expect(
+      insertTerm({ borrowerId: uninsuredMemberId }),
+    ).rejects.toMatchObject({
+      driverError: {
+        code: '23503',
+        constraint: 'FK_insurance_coverage_term_membership',
+      },
+    });
+    await expect(
+      queryRunner.query('DELETE FROM "member" WHERE "id" = $1', [memberId]),
+    ).rejects.toMatchObject({
+      driverError: {
+        code: '23503',
+        constraint: 'FK_insurance_membership_member',
+      },
+    });
+  });
+
+  it('blocks rollback when memberships exist and preserves their coverage terms', async () => {
+    await expect(migration.down(queryRunner)).rejects.toThrow(
+      'Cannot remove recorded insurance coverage.',
+    );
+    expect(await dataSource.getRepository(InsuranceMembership).count()).toBe(3);
+    expect(await dataSource.getRepository(InsuranceCoverageTerm).count()).toBe(
+      2,
+    );
+  });
+
+  it('rolls back empty insurance tables without removing lending tables', async () => {
+    await queryRunner.startTransaction();
+    try {
+      await queryRunner.query('DELETE FROM "insurance_coverage_term"');
+      await queryRunner.query('DELETE FROM "insurance_membership"');
+      await migration.down(queryRunner);
+      const tables: unknown = await queryRunner.query(
+        `SELECT table_name FROM information_schema.tables
+         WHERE table_schema = $1 ORDER BY table_name`,
+        [schema],
+      );
+      expect(tables).toEqual([
+        { table_name: 'center' },
+        { table_name: 'member' },
+      ]);
+    } finally {
+      await queryRunner.rollbackTransaction();
+    }
+  });
+
+  it('lists insured borrowers by name with stable pagination and a restricted projection', async () => {
+    await get(`${listPath}?page=1&limit=2`).expect(200, {
+      items: [memberRow, unassignedRow],
+      total: 3,
+      page: 1,
+      limit: 2,
+      totalPages: 2,
+      asOf,
+    });
+    await get(`${listPath}?page=2&limit=2`).expect(200, {
+      items: [otherRow],
+      total: 3,
+      page: 2,
+      limit: 2,
+      totalPages: 2,
+      asOf,
+    });
+  });
+
+  it('filters by borrower or membership number and center, with literal search characters', async () => {
+    const responsePage = {
+      page: 1,
+      limit: 10,
+      totalPages: 1,
+      asOf,
+    };
+    await get(listPath)
+      .query({ search: '  ADA DELA ', centerId })
+      .expect(200, { ...responsePage, items: [memberRow], total: 1 });
+    await get(listPath)
+      .query({ search: 'ins-0138', centerId: otherCenterId })
+      .expect(200, { ...responsePage, items: [otherRow], total: 1 });
+    await get(listPath)
+      .query({ search: 'ins-0138', centerId })
+      .expect(200, { ...responsePage, items: [], total: 0 });
+    await get(listPath)
+      .query({ search: '%_' })
+      .expect(200, { ...responsePage, items: [], total: 0 });
+  });
+
+  it('paginates the latest and historical terms using the Manila business date', async () => {
+    const responsePage = { total: 2, limit: 1, totalPages: 2, asOf };
+    await get(`${termPath()}?page=1&limit=1`).expect(200, {
+      ...responsePage,
+      items: [latestTerm],
+      page: 1,
+    });
+    await get(`${termPath()}?page=2&limit=1`).expect(200, {
+      ...responsePage,
+      items: [previousTerm],
+      page: 2,
+    });
+    await get(termPath(unassignedMemberId)).expect(200, {
+      items: [],
+      total: 0,
+      page: 1,
+      limit: 10,
+      totalPages: 1,
+      asOf,
+    });
+    await get(termPath(uninsuredMemberId)).expect(404);
+  });
+
+  it('validates query bounds, UUIDs and unexpected fields', async () => {
+    await get(`${listPath}?limit=101`).expect(400);
+    await get(`${listPath}?page=0`).expect(400);
+    await get(`${listPath}?centerId=invalid`).expect(400);
+    await get(`${listPath}?search=%00`).expect(400);
+    await get(`${listPath}?privateField=1`).expect(400);
+    await get(termPath('invalid')).expect(400);
+  });
+
+  it.each([
+    ['2027-04-05', 'Active', false],
+    ['2027-04-06', 'Active', true],
+    ['2027-06-04', 'Active', true],
+    ['2027-06-05', 'Expired', false],
+  ])('reports coverage as of %s', async (date, status, showRenewalReminder) => {
+    jest
+      .mocked(businessDate.getFinancialBusinessDate)
+      .mockReturnValueOnce(date);
+    const response = await get(`${termPath()}?limit=1`).expect(200);
+    expect(response.body).toEqual({
+      asOf: date,
+      items: [{ ...latestTerm, status, showRenewalReminder }],
+      limit: 1,
+      page: 1,
+      total: 2,
+      totalPages: 2,
+    });
+  });
+
+  it('permits operational admins to read both routes', async () => {
+    await get(listPath, ROLE.Admin).expect(200);
+    await get(termPath(), ROLE.Admin).expect(200);
+  });
+
+  it.each([ROLE.Cashier, ROLE.LoanProcessor, ROLE.SuperAdmin])(
+    'denies both routes for the %s role',
+    async (role) => {
+      await get(listPath, role).expect(403);
+      await get(termPath(), role).expect(403);
+    },
+  );
+});

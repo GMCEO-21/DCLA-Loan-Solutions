@@ -19,6 +19,7 @@ import { PortfolioModule } from './portfolio/portfolio.module';
 import { RolesModule } from './roles/roles.module';
 import { TransactionsModule } from './transactions/transactions.module';
 import { NotificationsModule } from './notifications/notifications.module';
+import { InsuranceModule } from './insurance/insurance.module';
 import { validateEnvironment } from './config/environment';
 import { createApplicationDatabaseOptions } from './config/database.config';
 import { HealthController } from './health/health.controller';
@@ -39,6 +40,7 @@ import { HealthController } from './health/health.controller';
     PortfolioModule,
     TransactionsModule,
     NotificationsModule,
+    InsuranceModule,
   ],
   controllers: [AppController, HealthController],
   providers: [
