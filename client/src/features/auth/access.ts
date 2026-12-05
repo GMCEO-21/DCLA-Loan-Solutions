@@ -22,6 +22,7 @@ const ROUTE_ACCESS: Record<string, AppRole[]> = {
   "/transactions": ["admin", "manager", "cashier", "loan processor"],
   "/approvals": ["admin", "manager"],
   "/waivers": ["admin", "manager"],
+  "/insurance-monitoring": ["admin", "manager"],
   "/admin/users": ["superadmin"],
 };
 
