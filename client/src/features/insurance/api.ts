@@ -5,6 +5,7 @@ import type {
   InsuranceMembershipQuery,
   InsurancePage,
   InsurancePageQuery,
+  InsuranceReloanReminderResponse,
 } from "./types";
 
 const MAX_PAGE_LIMIT = 100;
@@ -34,6 +35,8 @@ export const insuranceKeys = {
     ["insurance", "memberships", membershipParams(query)] as const,
   terms: (memberId: string | null | undefined, query: InsurancePageQuery) =>
     ["insurance", "terms", memberId || null, pageParams(query)] as const,
+  reloanReminder: (loanId: string) =>
+    ["insurance", "reloan-reminder", loanId] as const,
 };
 
 export const InsuranceAPI = {
@@ -53,6 +56,14 @@ export const InsuranceAPI = {
     const response = await api.get<InsurancePage<InsuranceCoverageTerm>>(
       `/insurance/${encodeURIComponent(memberId)}/terms`,
       { params: pageParams(query), signal },
+    );
+    return response.data;
+  },
+
+  async getReloanReminder(loanId: string, signal?: AbortSignal) {
+    const response = await api.get<InsuranceReloanReminderResponse>(
+      `/insurance/reloan-reminder/${encodeURIComponent(loanId)}`,
+      { signal },
     );
     return response.data;
   },

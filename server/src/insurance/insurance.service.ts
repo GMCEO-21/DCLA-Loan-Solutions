@@ -2,6 +2,7 @@ import { Injectable, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { getFinancialBusinessDate } from '../common/financial-business-date';
+import { Loan } from '../loans/loan.entity';
 import {
   FindInsuranceQueryDto,
   InsurancePageQueryDto,
@@ -117,6 +118,48 @@ export class InsuranceService {
       limit,
       totalPages: Math.ceil(total / limit) || 1,
       asOf,
+    };
+  }
+
+  async getReloanReminder(loanId: string) {
+    const asOf = getFinancialBusinessDate();
+    const term = await this.terms
+      .createQueryBuilder('term')
+      .select([
+        'term.id',
+        'term.enrolledOn',
+        'term.validUntil',
+        'term.suspendedOn',
+      ])
+      .innerJoin(Loan, 'loan', 'loan.borrower = term.memberId')
+      .where('loan.id = :loanId AND loan.status = :status', {
+        loanId,
+        status: 'active',
+      })
+      .andWhere('term.enrolledOn <= :asOf AND term.validUntil >= :asOf', {
+        asOf,
+      })
+      .andWhere('(term.suspendedOn IS NULL OR term.suspendedOn > :asOf)')
+      .orderBy('term.enrolledOn', 'DESC')
+      .addOrderBy('term.createdAt', 'DESC')
+      .addOrderBy('term.id', 'DESC')
+      .limit(1)
+      .getOne();
+
+    if (!term) {
+      return { reminder: null };
+    }
+
+    const coverage = getInsuranceCoverageState(term, asOf);
+    if (!coverage.showRenewalReminder) {
+      return { reminder: null };
+    }
+
+    return {
+      reminder: {
+        validUntil: term.validUntil,
+        daysRemaining: coverage.daysRemaining,
+      },
     };
   }
 

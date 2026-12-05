@@ -41,3 +41,7 @@ export type InsuranceMembershipQuery = InsurancePageQuery & {
   search?: string;
   centerId?: string;
 };
+
+export type InsuranceReloanReminderResponse = {
+  reminder: { validUntil: string; daysRemaining: number } | null;
+};

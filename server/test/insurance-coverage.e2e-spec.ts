@@ -446,4 +446,162 @@ describeWithPostgres('Insurance coverage against isolated PostgreSQL', () => {
       await get(termPath(), role).expect(403);
     },
   );
+
+  describe('reloan insurance reminder', () => {
+    const activeLoanId = randomUUID();
+    const otherLoanId = randomUUID();
+    const inactiveLoanId = randomUUID();
+    const uninsuredLoanId = randomUUID();
+    const temporaryTermIds: string[] = [];
+    let loanTableCreated = false;
+    const reminderPath = (id: string = activeLoanId) =>
+      `${listPath}/reloan-reminder/${id}`;
+    const getReminder = (id?: string) =>
+      get(reminderPath(id), ROLE.LoanProcessor).expect(
+        'Cache-Control',
+        'no-store',
+      );
+
+    async function insertReminderTerm(term: Parameters<typeof insertTerm>[0]) {
+      const id = randomUUID();
+      temporaryTermIds.push(id);
+      await insertTerm({ ...term, id });
+    }
+
+    beforeAll(async () => {
+      await queryRunner.query(`
+        CREATE TABLE "${schema}"."loan" (
+          "id" uuid PRIMARY KEY,
+          "borrowerId" uuid NOT NULL REFERENCES "member" ("id"),
+          "status" text NOT NULL,
+          "balance" numeric(12,2) NOT NULL
+        )
+      `);
+      loanTableCreated = true;
+      await queryRunner.query(
+        `INSERT INTO "loan" ("id", "borrowerId", "status", "balance") VALUES
+          ($1, $5, 'active', 200.00),
+          ($2, $6, 'active', 0.00),
+          ($3, $5, 'paid', 0.00),
+          ($4, $7, 'active', 500.00)`,
+        [
+          activeLoanId,
+          otherLoanId,
+          inactiveLoanId,
+          uninsuredLoanId,
+          memberId,
+          otherMemberId,
+          uninsuredMemberId,
+        ],
+      );
+    });
+
+    afterEach(async () => {
+      const ids = temporaryTermIds.splice(0);
+      if (ids.length) {
+        await queryRunner.query(
+          `DELETE FROM "${schema}"."insurance_coverage_term" WHERE "id" = ANY($1::uuid[])`,
+          [ids],
+        );
+      }
+    });
+
+    afterAll(async () => {
+      if (loanTableCreated) {
+        await queryRunner.query(`DROP TABLE "${schema}"."loan"`);
+      }
+    });
+
+    it.each([
+      ['2027-04-05', null],
+      ['2027-04-06', 59],
+      ['2027-06-04', 0],
+      ['2027-06-05', null],
+    ])('returns the expected reminder on %s', async (date, daysRemaining) => {
+      jest
+        .mocked(businessDate.getFinancialBusinessDate)
+        .mockReturnValueOnce(date);
+      const reminder =
+        daysRemaining === null
+          ? null
+          : { validUntil: latestTerm.validUntil, daysRemaining };
+      await getReminder().expect(200, { reminder });
+    });
+
+    it('uses the selected loan borrower and skips future and suspended terms', async () => {
+      await insertReminderTerm({
+        enrolledOn: '2027-04-07',
+        validUntil: '2027-10-07',
+      });
+      await insertReminderTerm({
+        enrolledOn: '2027-03-12',
+        validUntil: '2027-09-12',
+        suspendedOn: asOf,
+      });
+      await insertReminderTerm({
+        borrowerId: otherMemberId,
+        enrolledOn: '2026-11-20',
+        validUntil: '2027-05-20',
+        suspendedOn: '2027-04-07',
+      });
+
+      await getReminder().expect(200, {
+        reminder: { validUntil: latestTerm.validUntil, daysRemaining: 59 },
+      });
+      await getReminder(otherLoanId).expect(200, {
+        reminder: { validUntil: '2027-05-20', daysRemaining: 44 },
+      });
+      jest
+        .mocked(businessDate.getFinancialBusinessDate)
+        .mockReturnValueOnce('2027-04-07');
+      await getReminder(otherLoanId).expect(200, { reminder: null });
+    });
+
+    it('clears the reminder when a newer coverage term starts', async () => {
+      await insertReminderTerm({
+        enrolledOn: asOf,
+        validUntil: '2027-10-06',
+      });
+
+      await getReminder().expect(200, { reminder: null });
+    });
+
+    it('returns null for inactive, uninsured, and unknown loans', async () => {
+      await getReminder(inactiveLoanId).expect(200, { reminder: null });
+      await getReminder(uninsuredLoanId).expect(200, { reminder: null });
+      await getReminder(randomUUID()).expect(200, { reminder: null });
+      await getReminder(memberId).expect(200, { reminder: null });
+    });
+
+    it('queries PostgreSQL without writing to insurance or lending tables', async () => {
+      const logQuery = jest.spyOn(dataSource.logger, 'logQuery');
+      try {
+        await getReminder().expect(200, {
+          reminder: { validUntil: latestTerm.validUntil, daysRemaining: 59 },
+        });
+        expect(logQuery).toHaveBeenCalled();
+        for (const [query] of logQuery.mock.calls) {
+          expect(query).toMatch(/^SELECT\b/i);
+        }
+      } finally {
+        logQuery.mockRestore();
+      }
+    });
+
+    it('allows operational admins and validates the loan UUID', async () => {
+      await get(reminderPath(), ROLE.Admin)
+        .expect('Cache-Control', 'no-store')
+        .expect(200, {
+          reminder: { validUntil: latestTerm.validUntil, daysRemaining: 59 },
+        });
+      await get(reminderPath('invalid'), ROLE.LoanProcessor).expect(400);
+    });
+
+    it.each([ROLE.Manager, ROLE.Cashier, ROLE.SuperAdmin])(
+      'denies reloan reminders for the %s role',
+      async (role) => {
+        await get(reminderPath(), role).expect(403);
+      },
+    );
+  });
 });

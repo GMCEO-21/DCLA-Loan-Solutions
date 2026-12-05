@@ -1,4 +1,11 @@
-import { Controller, Get, Param, ParseUUIDPipe, Query } from '@nestjs/common';
+import {
+  Controller,
+  Get,
+  Header,
+  Param,
+  ParseUUIDPipe,
+  Query,
+} from '@nestjs/common';
 import { ROLE } from '../auth/roles.constants';
 import { Roles } from '../auth/roles.decorator';
 import {
@@ -15,6 +22,13 @@ export class InsuranceController {
   @Get()
   findAll(@Query() query: FindInsuranceQueryDto) {
     return this.insuranceService.findAll(query);
+  }
+
+  @Roles(ROLE.LoanProcessor)
+  @Get('reloan-reminder/:loanId')
+  @Header('Cache-Control', 'no-store')
+  getReloanReminder(@Param('loanId', ParseUUIDPipe) loanId: string) {
+    return this.insuranceService.getReloanReminder(loanId);
   }
 
   @Get(':memberId/terms')

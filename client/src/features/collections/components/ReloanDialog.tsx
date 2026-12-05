@@ -25,6 +25,7 @@ import Autorenew from "@mui/icons-material/Autorenew";
 import Calculate from "@mui/icons-material/Calculate";
 import Close from "@mui/icons-material/Close";
 import { useState, useEffect, useMemo } from "react";
+import { InsuranceReloanReminder } from "@features/insurance/components/InsuranceReloanReminder";
 import { loansClient } from "../api";
 import type { MemberWithLoans } from "../types";
 import type { ReloanEligibility } from "../../loans/types";
@@ -272,6 +273,10 @@ export function ReloanDialog({
             </CardContent>
           </Card>
         ) : null}
+
+        {import.meta.env.DEV && open && activeLoan?.id && (
+          <InsuranceReloanReminder key={activeLoan.id} loanId={activeLoan.id} />
+        )}
 
         {/* Current Loan Information */}
         <Grid container spacing={3} sx={{ mb: 3 }}>

@@ -22,6 +22,7 @@ export function getInsuranceCoverageState(term: CoverageDates, asOf: string) {
   const daysRemaining = differenceInDateOnlyDays(asOf, term.validUntil);
   return {
     status: 'Active',
+    daysRemaining,
     showRenewalReminder: daysRemaining < RENEWAL_REMINDER_DAYS,
   } as const;
 }
