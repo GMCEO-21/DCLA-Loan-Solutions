@@ -5,7 +5,7 @@ import { getRepositoryToken } from '@nestjs/typeorm';
 import type { NextFunction, Request, Response } from 'express';
 import * as request from 'supertest';
 import type { App } from 'supertest/types';
-import { DataSource, QueryRunner } from 'typeorm';
+import { DataSource, In, IsNull, QueryRunner } from 'typeorm';
 import { ROLE, type RoleName } from '../src/auth/roles.constants';
 import { RolesGuard } from '../src/auth/roles.guard';
 import { Center } from '../src/centers/entities/center.entity';
@@ -13,6 +13,7 @@ import { Collection } from '../src/collections/entities/collection.entity';
 import * as businessDate from '../src/common/financial-business-date';
 import { InsuranceCoverageTerm } from '../src/insurance/entities/insurance-coverage-term.entity';
 import { InsuranceMembership } from '../src/insurance/entities/insurance-membership.entity';
+import { InsuranceCoverageWriter } from '../src/insurance/insurance-coverage-writer.service';
 import { InsuranceController } from '../src/insurance/insurance.controller';
 import { InsuranceService } from '../src/insurance/insurance.service';
 import { LoanWaiver } from '../src/loans/entities/loan-waiver.entity';
@@ -601,6 +602,395 @@ describeWithPostgres('Insurance coverage against isolated PostgreSQL', () => {
       'denies reloan reminders for the %s role',
       async (role) => {
         await get(reminderPath(), role).expect(403);
+      },
+    );
+  });
+
+  describe('insurance enrollment and renewal persistence', () => {
+    const fixtureMemberIds: string[] = [];
+    let writer: InsuranceCoverageWriter;
+    let fixtureMemberId: string;
+    const initialEnrollment = () => ({
+      memberId: fixtureMemberId,
+      membershipNumber: 'INS-WRITER-FIXTURE',
+      enrolledOn: '2026-12-04',
+      recordedPremium: '400.25',
+    });
+    const terms = () => dataSource.getRepository(InsuranceCoverageTerm);
+    const memberships = () => dataSource.getRepository(InsuranceMembership);
+
+    async function createWriterMember() {
+      const id = randomUUID();
+      fixtureMemberIds.push(id);
+      await queryRunner.query(
+        `INSERT INTO "${schema}"."member" ("id", "firstName", "lastName")
+         VALUES ($1, 'Fictional', 'Coverage Fixture')`,
+        [id],
+      );
+      return id;
+    }
+
+    function readHistoryOn(date: string) {
+      jest
+        .mocked(businessDate.getFinancialBusinessDate)
+        .mockReturnValueOnce(date);
+      return get(termPath(fixtureMemberId));
+    }
+
+    async function expectOneWriteAndOneConflict(
+      first: Promise<InsuranceCoverageTerm>,
+      second: Promise<InsuranceCoverageTerm>,
+    ) {
+      const results = await Promise.allSettled([first, second]);
+      expect(results.map(({ status }) => status).sort()).toEqual([
+        'fulfilled',
+        'rejected',
+      ]);
+      expect(results.find(({ status }) => status === 'rejected')).toMatchObject(
+        {
+          reason: { status: 409 },
+        },
+      );
+    }
+
+    beforeEach(async () => {
+      fixtureMemberId = await createWriterMember();
+      writer = new InsuranceCoverageWriter(dataSource);
+    });
+
+    afterEach(async () => {
+      const ids = fixtureMemberIds.splice(0);
+      if (ids.length) {
+        await terms().delete({ memberId: In(ids) });
+        await memberships().delete({ memberId: In(ids) });
+        await dataSource.getRepository(Member).delete(ids);
+      }
+    });
+
+    it('persists six calendar months and changes coverage status the day after expiry', async () => {
+      const enrollment = initialEnrollment();
+      const term = await writer.recordEnrollment(enrollment);
+      expect(term).toMatchObject({
+        memberId: fixtureMemberId,
+        enrolledOn: enrollment.enrolledOn,
+        validUntil: '2027-06-04',
+        suspendedOn: null,
+        recordedPremium: enrollment.recordedPremium,
+      });
+      await expect(
+        memberships().findOneBy({ memberId: fixtureMemberId }),
+      ).resolves.toMatchObject({
+        membershipNumber: enrollment.membershipNumber,
+      });
+
+      const responseTerm = {
+        id: term.id,
+        enrolledOn: term.enrolledOn,
+        validUntil: term.validUntil,
+        suspendedOn: null,
+        recordedPremium: term.recordedPremium,
+      };
+      await readHistoryOn('2027-06-04').expect(200, {
+        asOf: '2027-06-04',
+        items: [
+          { ...responseTerm, status: 'Active', showRenewalReminder: true },
+        ],
+        page: 1,
+        limit: 10,
+        total: 1,
+        totalPages: 1,
+      });
+      await readHistoryOn('2027-06-05').expect(200, {
+        asOf: '2027-06-05',
+        items: [
+          { ...responseTerm, status: 'Expired', showRenewalReminder: false },
+        ],
+        page: 1,
+        limit: 10,
+        total: 1,
+        totalPages: 1,
+      });
+    });
+
+    it.each([
+      ['2026-08-31', '2027-02-28'],
+      ['2027-08-31', '2028-02-29'],
+    ])(
+      'clamps an enrollment on %s to the last day of February',
+      async (enrolledOn, validUntil) => {
+        await expect(
+          writer.recordEnrollment({ ...initialEnrollment(), enrolledOn }),
+        ).resolves.toMatchObject({ validUntil });
+      },
+    );
+
+    it('enrolls an existing matching membership without replacing its number', async () => {
+      const enrollment = initialEnrollment();
+      const membership = {
+        memberId: fixtureMemberId,
+        membershipNumber: enrollment.membershipNumber,
+      };
+      await memberships().insert(membership);
+      await expect(
+        writer.recordEnrollment({
+          ...enrollment,
+          membershipNumber: 'INS-MISMATCH',
+        }),
+      ).rejects.toMatchObject({ status: 409 });
+      expect(await terms().existsBy({ memberId: fixtureMemberId })).toBe(false);
+
+      await expect(writer.recordEnrollment(enrollment)).resolves.toMatchObject({
+        memberId: fixtureMemberId,
+        validUntil: '2027-06-04',
+      });
+      expect(await memberships().findBy({ memberId: fixtureMemberId })).toEqual(
+        [membership],
+      );
+      expect(await terms().countBy({ memberId: fixtureMemberId })).toBe(1);
+    });
+
+    it('starts an early renewal on its renewal date and preserves the old term', async () => {
+      const logQuery = jest.spyOn(dataSource.logger, 'logQuery');
+      const enrollment = initialEnrollment();
+      const renewedOn = '2027-05-20';
+      let previous: InsuranceCoverageTerm;
+      let renewed: InsuranceCoverageTerm;
+      try {
+        previous = await writer.recordEnrollment(enrollment);
+        renewed = await writer.recordRenewal({
+          memberId: fixtureMemberId,
+          expectedTermId: previous.id,
+          renewedOn,
+        });
+        const writes = logQuery.mock.calls
+          .map(([sql]) => sql)
+          .filter((sql) =>
+            /^\s*(?:INSERT|UPDATE|DELETE|TRUNCATE|MERGE)\b/i.test(sql),
+          );
+        expect(writes.length).toBeGreaterThan(0);
+        for (const sql of writes) {
+          expect(sql).toMatch(
+            /^(?:INSERT INTO|UPDATE) "[^"]+"\."insurance_(?:coverage_term|membership)"/i,
+          );
+        }
+      } finally {
+        logQuery.mockRestore();
+      }
+
+      expect(renewed).toMatchObject({
+        memberId: fixtureMemberId,
+        enrolledOn: renewedOn,
+        validUntil: '2027-11-20',
+        recordedPremium: null,
+        suspendedOn: null,
+      });
+      expect(renewed.id).not.toBe(previous.id);
+      await readHistoryOn(renewedOn).expect(200, {
+        asOf: renewedOn,
+        items: [
+          {
+            id: renewed.id,
+            enrolledOn: renewedOn,
+            validUntil: '2027-11-20',
+            recordedPremium: null,
+            suspendedOn: null,
+            status: 'Active',
+            showRenewalReminder: false,
+          },
+          {
+            id: previous.id,
+            enrolledOn: enrollment.enrolledOn,
+            validUntil: '2027-06-04',
+            recordedPremium: enrollment.recordedPremium,
+            suspendedOn: renewedOn,
+            status: 'Suspended',
+            showRenewalReminder: false,
+          },
+        ],
+        page: 1,
+        limit: 10,
+        total: 2,
+        totalPages: 1,
+      });
+    });
+
+    it('serializes duplicate enrollment and rejects a retry without duplicating terms', async () => {
+      const enrollment = initialEnrollment();
+      await expectOneWriteAndOneConflict(
+        writer.recordEnrollment(enrollment),
+        writer.recordEnrollment(enrollment),
+      );
+      await expect(writer.recordEnrollment(enrollment)).rejects.toMatchObject({
+        status: 409,
+      });
+      expect(await memberships().countBy({ memberId: fixtureMemberId })).toBe(
+        1,
+      );
+      expect(await terms().countBy({ memberId: fixtureMemberId })).toBe(1);
+    });
+
+    it('serializes simultaneous renewals and rejects retries using a stale term', async () => {
+      const previous = await writer.recordEnrollment(initialEnrollment());
+      const renewal = {
+        memberId: fixtureMemberId,
+        expectedTermId: previous.id,
+        renewedOn: '2027-05-20',
+        recordedPremium: '450',
+      };
+      await expectOneWriteAndOneConflict(
+        writer.recordRenewal(renewal),
+        writer.recordRenewal(renewal),
+      );
+      await expect(writer.recordRenewal(renewal)).rejects.toMatchObject({
+        status: 409,
+      });
+      const history = await terms().find({
+        where: { memberId: fixtureMemberId },
+        order: { enrolledOn: 'DESC' },
+      });
+      expect(history).toMatchObject([
+        {
+          enrolledOn: renewal.renewedOn,
+          suspendedOn: null,
+          recordedPremium: '450.00',
+        },
+        { id: previous.id, suspendedOn: renewal.renewedOn },
+      ]);
+      await expect(
+        writer.recordRenewal({
+          ...renewal,
+          expectedTermId: history[0].id,
+          renewedOn: '2027-05-19',
+        }),
+      ).rejects.toMatchObject({ status: 409 });
+      expect(await terms().countBy({ memberId: fixtureMemberId })).toBe(2);
+    });
+
+    it('rejects renewal that would leave another historical term effective', async () => {
+      const previous = await writer.recordEnrollment(initialEnrollment());
+      await insertTerm({
+        borrowerId: fixtureMemberId,
+        enrolledOn: '2026-11-20',
+        validUntil: '2027-05-20',
+      });
+      await expect(
+        writer.recordRenewal({
+          memberId: fixtureMemberId,
+          expectedTermId: previous.id,
+          renewedOn: '2027-05-01',
+        }),
+      ).rejects.toMatchObject({ status: 409 });
+      expect(
+        await terms().countBy({
+          memberId: fixtureMemberId,
+          suspendedOn: IsNull(),
+        }),
+      ).toBe(2);
+    });
+
+    it('rolls back a membership or previous-term suspension if a new term fails at commit', async () => {
+      const enrollment = initialEnrollment();
+      const previous = await writer.recordEnrollment(enrollment);
+      const anotherMemberId = await createWriterMember();
+      await queryRunner.query(`
+        CREATE FUNCTION "${schema}"."fail_fixture_term"() RETURNS trigger
+        LANGUAGE plpgsql AS $$
+        BEGIN
+          RAISE EXCEPTION 'Forced fixture term failure';
+        END;
+        $$;
+        CREATE CONSTRAINT TRIGGER "fail_fixture_term_at_commit"
+          AFTER INSERT ON "${schema}"."insurance_coverage_term"
+          DEFERRABLE INITIALLY DEFERRED
+          FOR EACH ROW WHEN (NEW."recordedPremium" = 9876.54)
+          EXECUTE FUNCTION "${schema}"."fail_fixture_term"();
+      `);
+      try {
+        await expect(
+          writer.recordEnrollment({
+            ...enrollment,
+            memberId: anotherMemberId,
+            membershipNumber: 'INS-WRITER-ROLLBACK',
+            recordedPremium: '9876.54',
+          }),
+        ).rejects.toThrow('Forced fixture term failure');
+        await expect(
+          writer.recordRenewal({
+            memberId: fixtureMemberId,
+            expectedTermId: previous.id,
+            renewedOn: '2027-05-20',
+            recordedPremium: '9876.54',
+          }),
+        ).rejects.toThrow('Forced fixture term failure');
+      } finally {
+        await queryRunner.query(`
+          DROP TRIGGER "fail_fixture_term_at_commit" ON "${schema}"."insurance_coverage_term";
+          DROP FUNCTION "${schema}"."fail_fixture_term"();
+        `);
+      }
+      expect(await memberships().existsBy({ memberId: anotherMemberId })).toBe(
+        false,
+      );
+      expect(await terms().existsBy({ memberId: anotherMemberId })).toBe(false);
+      expect(await terms().findBy({ memberId: fixtureMemberId })).toMatchObject(
+        [
+          {
+            id: previous.id,
+            suspendedOn: null,
+            validUntil: '2027-06-04',
+            recordedPremium: '400.25',
+          },
+        ],
+      );
+    });
+
+    it.each(['2027-02-29', '2027-4-06', '9999-08-31'])(
+      'rejects date %s without storing a term or changing existing coverage',
+      async (invalidDate) => {
+        const enrollment = initialEnrollment();
+        await expect(
+          writer.recordEnrollment({ ...enrollment, enrolledOn: invalidDate }),
+        ).rejects.toMatchObject({ status: 400 });
+        expect(
+          await memberships().existsBy({ memberId: fixtureMemberId }),
+        ).toBe(false);
+        const previous = await writer.recordEnrollment(enrollment);
+        await expect(
+          writer.recordRenewal({
+            memberId: fixtureMemberId,
+            expectedTermId: previous.id,
+            renewedOn: invalidDate,
+          }),
+        ).rejects.toMatchObject({ status: 400 });
+        expect(
+          await terms().findBy({ memberId: fixtureMemberId }),
+        ).toMatchObject([{ id: previous.id, suspendedOn: null }]);
+      },
+    );
+
+    it.each(['-0.01', '10.001', ''])(
+      'rejects a recorded premium of %j',
+      async (recordedPremium) => {
+        const enrollment = initialEnrollment();
+        await expect(
+          writer.recordEnrollment({ ...enrollment, recordedPremium }),
+        ).rejects.toMatchObject({ status: 400 });
+        expect(
+          await memberships().existsBy({ memberId: fixtureMemberId }),
+        ).toBe(false);
+
+        const previous = await writer.recordEnrollment(enrollment);
+        await expect(
+          writer.recordRenewal({
+            memberId: fixtureMemberId,
+            expectedTermId: previous.id,
+            renewedOn: '2027-05-20',
+            recordedPremium,
+          }),
+        ).rejects.toMatchObject({ status: 400 });
+        expect(
+          await terms().findBy({ memberId: fixtureMemberId }),
+        ).toMatchObject([{ id: previous.id, suspendedOn: null }]);
       },
     );
   });
