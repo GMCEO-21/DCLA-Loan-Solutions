@@ -17,7 +17,11 @@ import {
 import { Member } from '../members/entities/member.entity';
 import { InsuranceCoverageTerm } from './entities/insurance-coverage-term.entity';
 import { InsuranceMembership } from './entities/insurance-membership.entity';
-import { getInsuranceValidUntil } from './insurance-coverage';
+import {
+  normalizeInsuranceMembershipNumber,
+  normalizeInsuranceRecordedPremium,
+  resolveInsuranceValidUntil,
+} from './insurance-write-input';
 
 interface EnrollmentInput {
   memberId: string;
@@ -37,26 +41,26 @@ interface RenewalInput {
 export class InsuranceCoverageWriter {
   constructor(private readonly dataSource: DataSource) {}
 
-  async recordEnrollment({
-    memberId,
-    membershipNumber,
-    enrolledOn,
-    recordedPremium,
-  }: EnrollmentInput): Promise<InsuranceCoverageTerm> {
+  async recordEnrollment(
+    {
+      memberId,
+      membershipNumber,
+      enrolledOn,
+      recordedPremium,
+    }: EnrollmentInput,
+    transactionManager?: EntityManager,
+  ): Promise<InsuranceCoverageTerm> {
     const normalizedNumber =
-      typeof membershipNumber === 'string' ? membershipNumber.trim() : '';
-    if (
-      !normalizedNumber ||
-      normalizedNumber.includes(String.fromCharCode(0))
-    ) {
+      normalizeInsuranceMembershipNumber(membershipNumber);
+    if (!normalizedNumber) {
       throw new BadRequestException(
         'A valid insurance membership number is required',
       );
     }
-    const validUntil = this.resolveValidUntil(enrolledOn, 'enrolledOn');
-    const premium = this.normalizePremium(recordedPremium);
+    const validUntil = resolveInsuranceValidUntil(enrolledOn, 'enrolledOn');
+    const premium = normalizeInsuranceRecordedPremium(recordedPremium);
 
-    return this.dataSource.transaction('READ COMMITTED', async (manager) => {
+    return this.withTransaction(transactionManager, async (manager) => {
       await this.lockMember(manager, memberId);
       const membership = await manager.findOneBy(InsuranceMembership, {
         memberId,
@@ -91,16 +95,14 @@ export class InsuranceCoverageWriter {
     });
   }
 
-  async recordRenewal({
-    memberId,
-    expectedTermId,
-    renewedOn,
-    recordedPremium,
-  }: RenewalInput): Promise<InsuranceCoverageTerm> {
-    const validUntil = this.resolveValidUntil(renewedOn, 'renewedOn');
-    const premium = this.normalizePremium(recordedPremium);
+  async recordRenewal(
+    { memberId, expectedTermId, renewedOn, recordedPremium }: RenewalInput,
+    transactionManager?: EntityManager,
+  ): Promise<InsuranceCoverageTerm> {
+    const validUntil = resolveInsuranceValidUntil(renewedOn, 'renewedOn');
+    const premium = normalizeInsuranceRecordedPremium(recordedPremium);
 
-    return this.dataSource.transaction('READ COMMITTED', async (manager) => {
+    return this.withTransaction(transactionManager, async (manager) => {
       await this.lockMember(manager, memberId);
       if (
         !(await manager.exists(InsuranceMembership, { where: { memberId } }))
@@ -150,6 +152,21 @@ export class InsuranceCoverageWriter {
     });
   }
 
+  private withTransaction(
+    manager: EntityManager | undefined,
+    write: (manager: EntityManager) => Promise<InsuranceCoverageTerm>,
+  ): Promise<InsuranceCoverageTerm> {
+    if (!manager) {
+      return this.dataSource.transaction('READ COMMITTED', write);
+    }
+    if (!manager.queryRunner?.isTransactionActive) {
+      throw new Error(
+        'Insurance coverage writes require an active transaction',
+      );
+    }
+    return write(manager);
+  }
+
   private async lockMember(manager: EntityManager, memberId: string) {
     if (typeof memberId !== 'string' || !memberId) {
       throw new NotFoundException('Member not found');
@@ -162,39 +179,5 @@ export class InsuranceCoverageWriter {
     if (!member) {
       throw new NotFoundException('Member not found');
     }
-  }
-
-  private resolveValidUntil(date: string, field: 'enrolledOn' | 'renewedOn') {
-    if (typeof date !== 'string' || date.length !== 10) {
-      throw new BadRequestException(`${field} must use YYYY-MM-DD format`);
-    }
-    try {
-      return getInsuranceValidUntil(date);
-    } catch (error) {
-      if (error instanceof RangeError) {
-        throw new BadRequestException(
-          `${field} must support a valid six-month coverage term in YYYY-MM-DD format`,
-        );
-      }
-      throw error;
-    }
-  }
-
-  private normalizePremium(value?: string | null): string | null {
-    if (value == null) return null;
-
-    const parts =
-      typeof value === 'string'
-        ? /^(\d+)(?:\.(\d{1,2}))?$/.exec(value.trim())
-        : null;
-    if (parts) {
-      const integer = parts[1].replace(/^0+(?=\d)/, '');
-      if (integer.length <= 10) {
-        return `${integer}.${(parts[2] ?? '').padEnd(2, '0')}`;
-      }
-    }
-    throw new BadRequestException(
-      'Recorded premium must be between 0 and 9999999999.99 with at most two decimal places',
-    );
   }
 }

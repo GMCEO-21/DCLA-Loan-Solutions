@@ -1,16 +1,26 @@
 import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
+import { InsuranceCoverageRequest } from './entities/insurance-coverage-request.entity';
 import { InsuranceCoverageTerm } from './entities/insurance-coverage-term.entity';
 import { InsuranceMembership } from './entities/insurance-membership.entity';
+import { InsuranceCoverageRequestsService } from './insurance-coverage-requests.service';
 import { InsuranceCoverageWriter } from './insurance-coverage-writer.service';
 import { InsuranceController } from './insurance.controller';
 import { InsuranceService } from './insurance.service';
 
 @Module({
   imports: [
-    TypeOrmModule.forFeature([InsuranceMembership, InsuranceCoverageTerm]),
+    TypeOrmModule.forFeature([
+      InsuranceMembership,
+      InsuranceCoverageTerm,
+      InsuranceCoverageRequest,
+    ]),
   ],
   controllers: [InsuranceController],
-  providers: [InsuranceService, InsuranceCoverageWriter],
+  providers: [
+    InsuranceService,
+    InsuranceCoverageWriter,
+    InsuranceCoverageRequestsService,
+  ],
 })
 export class InsuranceModule {}

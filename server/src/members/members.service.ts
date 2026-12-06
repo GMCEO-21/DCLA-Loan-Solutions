@@ -213,7 +213,8 @@ export class MembersService {
           };
           if (
             driverError.code === '23503' &&
-            driverError.constraint === 'FK_insurance_membership_member'
+            (driverError.constraint === 'FK_insurance_membership_member' ||
+              driverError.constraint === 'FK_insurance_request_member')
           ) {
             throw new ConflictException(
               'Member cannot be deleted because insurance records exist',
