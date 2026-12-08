@@ -406,6 +406,24 @@ describeWithPostgres('Insurance coverage against isolated PostgreSQL', () => {
     await get(termPath(uninsuredMemberId)).expect(404);
   });
 
+  it('sums recorded premiums over all confirmed terms matching the monitoring filters', async () => {
+    const terms = dataSource.getRepository(InsuranceCoverageTerm);
+    await terms.update(previousTerm.id, { recordedPremium: '25.10' });
+    try {
+      const path = `${listPath}/premium-summary`;
+      await get(path).expect(200, { totalRecordedPremium: '425.35' });
+      await get(path)
+        .query({ centerId, search: 'ins-0104' })
+        .expect(200, { totalRecordedPremium: '425.35' });
+      await get(path)
+        .query({ centerId: otherCenterId })
+        .expect(200, { totalRecordedPremium: '0.00' });
+      await get(path, ROLE.Cashier).expect(403);
+    } finally {
+      await terms.update(previousTerm.id, { recordedPremium: null });
+    }
+  });
+
   it('validates query bounds, UUIDs and unexpected fields', async () => {
     await get(`${listPath}?limit=101`).expect(400);
     await get(`${listPath}?page=0`).expect(400);

@@ -1,5 +1,12 @@
 import { randomUUID } from 'node:crypto';
+import { ValidationPipe, type INestApplication } from '@nestjs/common';
+import { Test } from '@nestjs/testing';
+import type { NextFunction, Request, Response } from 'express';
+import * as request from 'supertest';
+import type { App } from 'supertest/types';
 import { DataSource, type QueryRunner } from 'typeorm';
+import { ROLE, type RoleName } from '../src/auth/roles.constants';
+import { RolesGuard } from '../src/auth/roles.guard';
 import { Center } from '../src/centers/entities/center.entity';
 import { Collection } from '../src/collections/entities/collection.entity';
 import { InsuranceCoverageRequest } from '../src/insurance/entities/insurance-coverage-request.entity';
@@ -7,11 +14,14 @@ import { InsuranceCoverageTerm } from '../src/insurance/entities/insurance-cover
 import { InsuranceMembership } from '../src/insurance/entities/insurance-membership.entity';
 import { InsuranceCoverageRequestsService } from '../src/insurance/insurance-coverage-requests.service';
 import { InsuranceCoverageWriter } from '../src/insurance/insurance-coverage-writer.service';
+import { InsuranceRequestsQueryService } from '../src/insurance/insurance-requests-query.service';
+import { InsuranceRequestsController } from '../src/insurance/insurance-requests.controller';
 import { LoanWaiver } from '../src/loans/entities/loan-waiver.entity';
 import { Loan } from '../src/loans/loan.entity';
 import { Member } from '../src/members/entities/member.entity';
 import { CreateInsuranceCoverage1796400000000 } from '../src/migrations/1796400000000-CreateInsuranceCoverage';
 import { CreateInsuranceCoverageRequests1796486400000 } from '../src/migrations/1796486400000-CreateInsuranceCoverageRequests';
+import { CreateInsuranceMembershipNumberSequence1796486400001 } from '../src/migrations/1796486400001-CreateInsuranceMembershipNumberSequence';
 import { CollectionBatch } from '../src/repayments/entities/collection-batch.entity';
 import { LoanRepaymentAllocation } from '../src/repayments/entities/loan-repayment-allocation.entity';
 import { LoanRepaymentSchedule } from '../src/repayments/entities/loan-repayment-schedule.entity';
@@ -41,9 +51,21 @@ describeWithPostgres(
     const submittedById = randomUUID();
     const decidedById = randomUUID();
     const inactiveActorId = randomUUID();
+    const otherCashierId = randomUUID();
+    const adminId = randomUUID();
+    const loanProcessorId = randomUUID();
+    const centerId = randomUUID();
+    const staff = new Map<string, RoleName>([
+      [submittedById, ROLE.Cashier],
+      [otherCashierId, ROLE.Cashier],
+      [decidedById, ROLE.Manager],
+      [adminId, ROLE.Admin],
+      [loanProcessorId, ROLE.LoanProcessor],
+    ]);
     const membershipNumber = 'INS-REQUEST-FIXTURE';
     let dataSource: DataSource;
     let queryRunner: QueryRunner;
+    let app: INestApplication<App>;
     let writer: InsuranceCoverageWriter;
     let service: InsuranceCoverageRequestsService;
     let memberId: string;
@@ -53,13 +75,21 @@ describeWithPostgres(
     const terms = () => dataSource.getRepository(InsuranceCoverageTerm);
     const memberships = () => dataSource.getRepository(InsuranceMembership);
 
+    async function createMember(firstName: string, lastName: string) {
+      const id = randomUUID();
+      await queryRunner.query(
+        `INSERT INTO "${schema}"."member" ("id", "firstName", "lastName", "centerId") VALUES ($1, $2, $3, $4)`,
+        [id, firstName, lastName, centerId],
+      );
+      return id;
+    }
+
     const submitEnrollment = (actorId = submittedById) =>
       service.submit({
         kind: 'enrollment',
         memberId,
         submittedById: actorId,
-        proposedOn: '2026-12-01',
-        membershipNumber,
+        proposedOn: '2026-12-04',
         recordedPremium: '400.25',
       });
 
@@ -77,7 +107,7 @@ describeWithPostgres(
         memberId,
         submittedById,
         expectedTermId,
-        proposedOn: '2027-05-15',
+        proposedOn: '2027-05-20',
         recordedPremium: '450.50',
       });
 
@@ -115,38 +145,61 @@ describeWithPostgres(
       await queryRunner.query(`
       CREATE FUNCTION uuid_generate_v4() RETURNS uuid
       LANGUAGE sql AS $$ SELECT pg_catalog.gen_random_uuid() $$;
-      CREATE TABLE "member" ("id" uuid PRIMARY KEY);
+      CREATE TABLE "center" ("id" uuid PRIMARY KEY, "name" text NOT NULL);
+      CREATE TABLE "member" (
+        "id" uuid PRIMARY KEY,
+        "firstName" text NOT NULL,
+        "lastName" text NOT NULL,
+        "middleName" text NOT NULL DEFAULT 'M.',
+        "centerId" uuid NOT NULL REFERENCES "center" ("id"),
+        "contactNumber" text NOT NULL DEFAULT 'private-phone-fixture',
+        "address" text NOT NULL DEFAULT 'private-address-fixture',
+        "birthDate" timestamp NOT NULL DEFAULT TIMESTAMP '1980-01-01'
+      );
       CREATE TABLE "user" (
         "id" uuid PRIMARY KEY,
+        "firstName" text NOT NULL DEFAULT 'Fictional',
+        "lastName" text NOT NULL DEFAULT 'Staff',
         "isActive" boolean NOT NULL DEFAULT true
       );
     `);
       await queryRunner.query(
-        `INSERT INTO "user" ("id", "isActive") VALUES ($1, true), ($2, true), ($3, false)`,
-        [submittedById, decidedById, inactiveActorId],
+        `INSERT INTO "center" ("id", "name") VALUES ($1, 'Fixture Center')`,
+        [centerId],
+      );
+      await queryRunner.query(
+        `INSERT INTO "user" ("id") SELECT unnest($1::uuid[])`,
+        [[...staff.keys()]],
+      );
+      await queryRunner.query(
+        `INSERT INTO "user" ("id", "isActive") VALUES ($1, false)`,
+        [inactiveActorId],
       );
       await new CreateInsuranceCoverage1796400000000().up(queryRunner);
       await requestMigration.up(queryRunner);
+      await new CreateInsuranceMembershipNumberSequence1796486400001().up(
+        queryRunner,
+      );
       writer = new InsuranceCoverageWriter(dataSource);
       service = new InsuranceCoverageRequestsService(dataSource, writer);
     });
 
     beforeEach(async () => {
-      memberId = randomUUID();
-      await queryRunner.query(
-        `INSERT INTO "${schema}"."member" ("id") VALUES ($1)`,
-        [memberId],
-      );
+      memberId = await createMember('Fictional', 'Coverage Fixture');
     });
 
     afterAll(async () => {
       try {
-        if (schemaCreated) {
-          await queryRunner.query(`DROP SCHEMA "${schema}" CASCADE`);
-        }
+        await app?.close();
       } finally {
-        await queryRunner?.release();
-        if (dataSource?.isInitialized) await dataSource.destroy();
+        try {
+          if (schemaCreated) {
+            await queryRunner.query(`DROP SCHEMA "${schema}" CASCADE`);
+          }
+        } finally {
+          await queryRunner?.release();
+          if (dataSource?.isInitialized) await dataSource.destroy();
+        }
       }
     });
 
@@ -169,6 +222,7 @@ describeWithPostgres(
           [schema],
         );
         expect(tables).toEqual([
+          { table_name: 'center' },
           { table_name: 'insurance_coverage_term' },
           { table_name: 'insurance_membership' },
           { table_name: 'member' },
@@ -186,8 +240,8 @@ describeWithPostgres(
         kind: 'enrollment',
         status: 'pending',
         memberId,
-        membershipNumber,
-        proposedOn: '2026-12-01',
+        membershipNumber: null,
+        proposedOn: '2026-12-04',
         recordedPremium: '400.25',
         submittedById,
         decidedById: null,
@@ -220,22 +274,20 @@ describeWithPostgres(
         service.approve({
           requestId: pending.id,
           decidedById,
-          effectiveOn: '2026-12-04',
         }),
       ).rejects.toMatchObject({ status: 409 });
     });
 
-    it('links an approved enrollment to coverage beginning on the explicit effective date', async () => {
+    it('generates a membership number and keeps it through renewal', async () => {
       const pending = await submitEnrollment();
       const approved = await service.approve({
         requestId: pending.id,
         decidedById,
-        effectiveOn: '2026-12-04',
       });
       expect(approved).toMatchObject({
         id: pending.id,
         status: 'approved',
-        proposedOn: '2026-12-01',
+        proposedOn: '2026-12-04',
         submittedById,
         createdAt: pending.createdAt,
         decidedById,
@@ -244,10 +296,10 @@ describeWithPostgres(
       expect(
         await requests().findOneByOrFail({ id: pending.id }),
       ).toMatchObject(approved);
-      expect(await memberships().findOneByOrFail({ memberId })).toMatchObject({
-        membershipNumber,
-      });
-      expect(await terms().findBy({ memberId })).toMatchObject([
+      const membership = await memberships().findOneByOrFail({ memberId });
+      expect(membership.membershipNumber).toMatch(/^DCLA-INS-[1-9]\d*$/);
+      const history = await terms().findBy({ memberId });
+      expect(history).toMatchObject([
         {
           id: approved.approvedTermId,
           enrolledOn: '2026-12-04',
@@ -256,6 +308,49 @@ describeWithPostgres(
           suspendedOn: null,
         },
       ]);
+
+      const renewal = await submitRenewal(history[0].id);
+      await service.approve({ requestId: renewal.id, decidedById });
+      expect(await memberships().findOneByOrFail({ memberId })).toEqual(
+        membership,
+      );
+    });
+
+    it('skips an occupied membership number and allocates distinct numbers for concurrent enrollments', async () => {
+      const occupiedMemberId = await createMember(
+        'Fictional',
+        'Existing Coverage',
+      );
+      const otherMemberId = await createMember(
+        'Fictional',
+        'Concurrent Coverage',
+      );
+      await queryRunner.query(
+        `INSERT INTO "${schema}"."insurance_membership" ("memberId", "membershipNumber")
+         SELECT $1, 'DCLA-INS-' || (last_value + CASE WHEN is_called THEN 1 ELSE 0 END)
+         FROM "${schema}"."insurance_membership_number_seq"`,
+        [occupiedMemberId],
+      );
+      const first = await submitEnrollment();
+      const second = await service.submit({
+        kind: 'enrollment',
+        memberId: otherMemberId,
+        submittedById,
+        proposedOn: '2026-12-04',
+      });
+      await Promise.all([
+        service.approve({ requestId: first.id, decidedById }),
+        service.approve({ requestId: second.id, decidedById }),
+      ]);
+      const allocations = await Promise.all(
+        [occupiedMemberId, memberId, otherMemberId].map((id) =>
+          memberships().findOneByOrFail({ memberId: id }),
+        ),
+      );
+      expect(
+        new Set(allocations.map(({ membershipNumber }) => membershipNumber))
+          .size,
+      ).toBe(3);
     });
 
     it('keeps current coverage during pending and rejected renewals, then replaces it on approval', async () => {
@@ -274,13 +369,12 @@ describeWithPostgres(
       const approved = await service.approve({
         requestId: next.id,
         decidedById,
-        effectiveOn: '2027-05-20',
       });
       expect(approved).toMatchObject({
         status: 'approved',
         kind: 'renewal',
         expectedTermId: previous.id,
-        proposedOn: '2027-05-15',
+        proposedOn: '2027-05-20',
         submittedById,
         decidedById,
       });
@@ -313,7 +407,6 @@ describeWithPostgres(
       const decision = {
         requestId: pending.id,
         decidedById,
-        effectiveOn: '2026-12-04',
       };
       const decisions = await Promise.allSettled([
         service.approve(decision),
@@ -349,9 +442,9 @@ describeWithPostgres(
         requestId: pending.id,
         decidedById: inactiveActorId,
       };
-      await expect(
-        service.approve({ ...inactiveDecision, effectiveOn: '2026-12-04' }),
-      ).rejects.toMatchObject({ status: 403 });
+      await expect(service.approve(inactiveDecision)).rejects.toMatchObject({
+        status: 403,
+      });
       await expect(service.reject(inactiveDecision)).rejects.toMatchObject({
         status: 403,
       });
@@ -359,6 +452,39 @@ describeWithPostgres(
         await requests().findOneByOrFail({ id: pending.id }),
       ).toMatchObject(pending);
       expect(await memberships().existsBy({ memberId })).toBe(false);
+    });
+
+    it('preserves a legacy pending request when its proposed date is missing', async () => {
+      await requests().insert({ kind: 'enrollment', memberId, submittedById });
+      const pending = await requests().findOneByOrFail({ memberId });
+      await expect(
+        service.approve({ requestId: pending.id, decidedById }),
+      ).rejects.toMatchObject({ status: 409 });
+      expect(
+        await requests().findOneByOrFail({ id: pending.id }),
+      ).toMatchObject({
+        status: 'pending',
+        proposedOn: null,
+        approvedTermId: null,
+      });
+      expect(await memberships().existsBy({ memberId })).toBe(false);
+    });
+
+    it('requires the internal self-approval permission to approve one’s own request', async () => {
+      const pending = await submitEnrollment(adminId);
+      const decision = { requestId: pending.id, decidedById: adminId };
+      await expect(service.approve(decision)).rejects.toMatchObject({
+        status: 403,
+      });
+      expect(await terms().existsBy({ memberId })).toBe(false);
+
+      await expect(
+        service.approve({ ...decision, allowSelfApproval: true }),
+      ).resolves.toMatchObject({
+        status: 'approved',
+        submittedById: adminId,
+        decidedById: adminId,
+      });
     });
 
     it('leaves a stale renewal pending and preserves the newer coverage', async () => {
@@ -373,7 +499,6 @@ describeWithPostgres(
         service.approve({
           requestId: pending.id,
           decidedById,
-          effectiveOn: '2027-05-20',
         }),
       ).rejects.toMatchObject({ status: 409 });
       expect(
@@ -411,7 +536,6 @@ describeWithPostgres(
           service.approve({
             requestId: pending.id,
             decidedById,
-            effectiveOn: '2027-05-20',
           }),
         ).rejects.toThrow('Forced fixture request decision failure');
       } finally {
@@ -424,6 +548,179 @@ describeWithPostgres(
         await requests().findOneByOrFail({ id: pending.id }),
       ).toMatchObject(pending);
       expect(await terms().findBy({ memberId })).toMatchObject([previous]);
+    });
+
+    describe('insurance request HTTP workflow', () => {
+      const requestPath = '/api/insurance/requests';
+      const call = (method: 'get' | 'post', path: string, actorId: string) =>
+        request(app.getHttpServer())[method](path).set('x-test-actor', actorId);
+      const post = (path: string, actorId: string) =>
+        call('post', path, actorId);
+      const get = (path: string, actorId: string) => call('get', path, actorId);
+      const requestBody = () => ({
+        kind: 'enrollment',
+        memberId,
+        proposedOn: '2026-12-04',
+        recordedPremium: '425.50',
+      });
+
+      beforeAll(async () => {
+        const moduleRef = await Test.createTestingModule({
+          controllers: [InsuranceRequestsController],
+          providers: [
+            RolesGuard,
+            InsuranceRequestsQueryService,
+            { provide: DataSource, useValue: dataSource },
+            { provide: InsuranceCoverageRequestsService, useValue: service },
+          ],
+        }).compile();
+        app = moduleRef.createNestApplication<INestApplication<App>>();
+        app.use((req: Request, _res: Response, next: NextFunction) => {
+          const userId = req.get('x-test-actor');
+          const role = userId && staff.get(userId);
+          if (role) req.user = { userId, role };
+          next();
+        });
+        app.useGlobalGuards(moduleRef.get(RolesGuard));
+        app.useGlobalPipes(
+          new ValidationPipe({
+            transform: true,
+            whitelist: true,
+            forbidNonWhitelisted: true,
+          }),
+        );
+        app.setGlobalPrefix('api');
+        await app.init();
+      });
+
+      it('allows Cashier submission and own reads while reserving decisions for Manager and Admin', async () => {
+        await post(requestPath, otherCashierId).send(requestBody()).expect(201);
+        const own = await requests().findOneByOrFail({ memberId });
+        expect(own).toMatchObject({
+          submittedById: otherCashierId,
+          status: 'pending',
+        });
+        const other = await submitEnrollment();
+
+        const listed = await get(requestPath, otherCashierId).expect(200);
+        expect(listed.body).toMatchObject({ items: [{ id: own.id }] });
+        await get(requestPath, otherCashierId)
+          .query({ submittedById })
+          .expect(400);
+        const managed = await get(requestPath, decidedById).expect(200);
+        const { items } = managed.body as { items: { id: string }[] };
+        expect(items.map(({ id }) => id)).toEqual(
+          expect.arrayContaining([own.id, other.id]),
+        );
+        await post(`${requestPath}/${own.id}/approve`, otherCashierId)
+          .send({})
+          .expect(403);
+        await post(`${requestPath}/${own.id}/reject`, otherCashierId)
+          .send({})
+          .expect(403);
+        await post(requestPath, loanProcessorId)
+          .send(requestBody())
+          .expect(403);
+        await post(requestPath, decidedById).send(requestBody()).expect(403);
+
+        await post(`${requestPath}/${own.id}/reject`, decidedById)
+          .send({})
+          .expect(200);
+        await post(`${requestPath}/${other.id}/approve`, decidedById)
+          .send({})
+          .expect(200);
+        expect(await requests().findOneByOrFail({ id: own.id })).toMatchObject({
+          status: 'rejected',
+          decidedById,
+        });
+        expect(
+          await requests().findOneByOrFail({ id: other.id }),
+        ).toMatchObject({ status: 'approved', decidedById });
+      });
+
+      it('rejects forged actors and dates and allows only Admin to approve their own request', async () => {
+        await post(requestPath, submittedById)
+          .send({ ...requestBody(), submittedById: adminId })
+          .expect(400);
+        await post(requestPath, submittedById)
+          .send({ ...requestBody(), membershipNumber: 'FAKE-MEMBER-NO' })
+          .expect(400);
+        await post(requestPath, submittedById)
+          .send({ ...requestBody(), proposedOn: '2027-02-29' })
+          .expect(400);
+        await post(requestPath, submittedById)
+          .send({ kind: 'enrollment', memberId })
+          .expect(400);
+        expect(await requests().existsBy({ memberId })).toBe(false);
+
+        const managerPending = await submitEnrollment(decidedById);
+        await post(`${requestPath}/${managerPending.id}/approve`, decidedById)
+          .send({ allowSelfApproval: true })
+          .expect(400);
+        await post(`${requestPath}/${managerPending.id}/approve`, decidedById)
+          .send({ decidedById: adminId })
+          .expect(400);
+        await post(`${requestPath}/${managerPending.id}/approve`, decidedById)
+          .send({})
+          .expect(403);
+
+        await post(requestPath, adminId).send(requestBody()).expect(201);
+        const adminPending = await requests().findOneByOrFail({
+          memberId,
+          submittedById: adminId,
+        });
+        const approve = `${requestPath}/${adminPending.id}/approve`;
+        await post(approve, adminId)
+          .send({ effectiveOn: '2026-12-05' })
+          .expect(400);
+        expect(await terms().existsBy({ memberId })).toBe(false);
+        await post(approve, adminId).send({}).expect(200);
+        expect(
+          await requests().findOneByOrFail({ id: adminPending.id }),
+        ).toMatchObject({ status: 'approved', decidedById: adminId });
+        expect(await terms().findOneByOrFail({ memberId })).toMatchObject({
+          enrolledOn: '2026-12-04',
+          validUntil: '2027-06-04',
+        });
+      });
+
+      it('limits borrower lookup to intake staff and returns only intake data', async () => {
+        const lookupMemberId = await createMember('Ada', 'Fixture Lookup');
+        const term = await writer.recordEnrollment({
+          memberId: lookupMemberId,
+          membershipNumber: 'INS-LOOKUP',
+          enrolledOn: '2026-12-04',
+          recordedPremium: '425.50',
+        });
+        const path = `${requestPath}/members`;
+        const query = { search: 'Fixture Lookup', centerId, page: 1, limit: 5 };
+
+        await get(path, decidedById).query(query).expect(403);
+        await get(path, loanProcessorId).query(query).expect(403);
+        await get(path, otherCashierId)
+          .query(query)
+          .expect(200, {
+            items: [
+              {
+                memberId: lookupMemberId,
+                borrowerName: 'Ada Fixture Lookup',
+                centerId,
+                centerName: 'Fixture Center',
+                membershipNumber: 'INS-LOOKUP',
+                latestTerm: {
+                  id: term.id,
+                  enrolledOn: '2026-12-04',
+                  validUntil: '2027-06-04',
+                  suspendedOn: null,
+                },
+              },
+            ],
+            page: 1,
+            limit: 5,
+            total: 1,
+            totalPages: 1,
+          });
+      });
     });
   },
 );

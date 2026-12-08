@@ -14,20 +14,21 @@ import {
   type InsuranceRequestKind,
 } from './entities/insurance-coverage-request.entity';
 import { InsuranceCoverageTerm } from './entities/insurance-coverage-term.entity';
+import { InsuranceMembership } from './entities/insurance-membership.entity';
 import { InsuranceCoverageWriter } from './insurance-coverage-writer.service';
 import {
-  normalizeInsuranceMembershipNumber,
   normalizeInsuranceRecordedPremium,
   resolveInsuranceValidUntil,
 } from './insurance-write-input';
+
+const MEMBERSHIP_NUMBER_SEQUENCE = 'insurance_membership_number_seq';
 
 interface SubmitInsuranceRequestInput {
   memberId: string;
   submittedById: string;
   kind: InsuranceRequestKind;
-  proposedOn?: string | null;
+  proposedOn: string;
   recordedPremium?: string | null;
-  membershipNumber?: string | null;
   expectedTermId?: string | null;
 }
 
@@ -37,8 +38,7 @@ interface DecideInsuranceRequestInput {
 }
 
 interface ApproveInsuranceRequestInput extends DecideInsuranceRequestInput {
-  effectiveOn: string;
-  membershipNumber?: string | null;
+  allowSelfApproval?: boolean;
 }
 
 function validateId(id: string, field: string): void {
@@ -58,17 +58,13 @@ export class InsuranceCoverageRequestsService {
     memberId,
     submittedById,
     kind,
-    proposedOn = null,
+    proposedOn,
     recordedPremium,
-    membershipNumber,
     expectedTermId = null,
   }: SubmitInsuranceRequestInput): Promise<InsuranceCoverageRequest> {
     validateId(memberId, 'memberId');
     validateId(submittedById, 'submittedById');
-    if (proposedOn !== null) {
-      resolveInsuranceValidUntil(proposedOn, 'proposedOn');
-    }
-    const number = normalizeInsuranceMembershipNumber(membershipNumber);
+    resolveInsuranceValidUntil(proposedOn, 'proposedOn');
     const premium = normalizeInsuranceRecordedPremium(recordedPremium);
     if (kind === 'enrollment') {
       if (expectedTermId !== null) {
@@ -77,10 +73,8 @@ export class InsuranceCoverageRequestsService {
         );
       }
     } else if (kind === 'renewal') {
-      if (number !== null || expectedTermId === null) {
-        throw new BadRequestException(
-          'Renewal requires a prior coverage term and keeps the membership number',
-        );
+      if (expectedTermId === null) {
+        throw new BadRequestException('Renewal requires a prior coverage term');
       }
       validateId(expectedTermId, 'expectedTermId');
     } else {
@@ -112,7 +106,7 @@ export class InsuranceCoverageRequestsService {
         kind,
         status: 'pending',
         proposedOn,
-        membershipNumber: number,
+        membershipNumber: null,
         recordedPremium: premium,
         expectedTermId,
         decidedById: null,
@@ -125,60 +119,54 @@ export class InsuranceCoverageRequestsService {
   async approve({
     requestId,
     decidedById,
-    effectiveOn,
-    membershipNumber,
+    allowSelfApproval,
   }: ApproveInsuranceRequestInput): Promise<InsuranceCoverageRequest> {
     validateId(requestId, 'requestId');
     validateId(decidedById, 'decidedById');
-    const reviewerNumber = normalizeInsuranceMembershipNumber(membershipNumber);
 
     return this.dataSource.transaction('READ COMMITTED', async (manager) => {
       const request = await this.lockPendingRequest(manager, requestId);
-      await this.requireActiveActor(manager, decidedById);
-      const { memberId, recordedPremium, expectedTermId } = request;
+      const actor = await this.requireActiveActor(manager, decidedById);
+      if (request.submittedById === actor.id && allowSelfApproval !== true) {
+        throw new ForbiddenException(
+          'Only an administrator can approve their own coverage request',
+        );
+      }
+      const { memberId, proposedOn, recordedPremium, expectedTermId } = request;
+      if (proposedOn === null) {
+        throw new ConflictException(
+          'The coverage request has no effective date. Reject it and submit a new request with a date.',
+        );
+      }
 
       let term: InsuranceCoverageTerm;
       if (request.kind === 'enrollment') {
-        if (
-          request.membershipNumber !== null &&
-          reviewerNumber !== null &&
-          request.membershipNumber !== reviewerNumber
-        ) {
-          throw new BadRequestException(
-            'Reviewer membership number must match the submitted membership number',
-          );
-        }
-        const number = request.membershipNumber ?? reviewerNumber;
-        if (number === null) {
-          throw new BadRequestException(
-            'An insurance membership number is required',
-          );
-        }
+        const membershipNumber = await this.membershipNumberForEnrollment(
+          manager,
+          memberId,
+        );
         term = await this.writer.recordEnrollment(
           {
             memberId,
-            membershipNumber: number,
-            enrolledOn: effectiveOn,
+            membershipNumber,
+            enrolledOn: proposedOn,
             recordedPremium,
           },
           manager,
         );
       } else {
-        if (reviewerNumber !== null) {
-          throw new BadRequestException('Renewal keeps the membership number');
-        }
         if (expectedTermId === null) {
           throw new ConflictException(
             'Renewal request has no prior coverage term',
           );
         }
         term = await this.writer.recordRenewal(
-          { memberId, expectedTermId, renewedOn: effectiveOn, recordedPremium },
+          { memberId, expectedTermId, renewedOn: proposedOn, recordedPremium },
           manager,
         );
       }
 
-      return this.saveDecision(manager, request, decidedById, term.id);
+      return this.saveDecision(manager, request, actor.id, term.id);
     });
   }
 
@@ -196,6 +184,43 @@ export class InsuranceCoverageRequestsService {
     });
   }
 
+  private async membershipNumberForEnrollment(
+    manager: EntityManager,
+    memberId: string,
+  ): Promise<string> {
+    const member = await manager.findOne(Member, {
+      where: { id: memberId },
+      select: { id: true },
+      lock: { mode: 'pessimistic_write' },
+    });
+    if (!member) throw new NotFoundException('Member not found');
+
+    const membership = await manager.findOneBy(InsuranceMembership, {
+      memberId,
+    });
+    if (membership) return membership.membershipNumber;
+
+    const schema = manager.connection.getMetadata(InsuranceMembership).schema;
+    for (;;) {
+      const [{ suffix }] = await manager.query<{ suffix: string }[]>(
+        `
+          SELECT nextval(
+            format('%I.%I', COALESCE($1::text, current_schema()), $2::text)::regclass
+          )::text AS suffix
+        `,
+        [schema ?? null, MEMBERSHIP_NUMBER_SEQUENCE],
+      );
+      const membershipNumber = `DCLA-INS-${suffix}`;
+      if (
+        !(await manager.exists(InsuranceMembership, {
+          where: { membershipNumber },
+        }))
+      ) {
+        return membershipNumber;
+      }
+    }
+  }
+
   private async requireActiveActor(manager: EntityManager, id: string) {
     const actor = await manager.findOne(User, {
       where: { id, isActive: true },
@@ -204,6 +229,7 @@ export class InsuranceCoverageRequestsService {
       lock: { mode: 'pessimistic_read' },
     });
     if (!actor) throw new ForbiddenException('An active user is required');
+    return actor;
   }
 
   private async lockPendingRequest(manager: EntityManager, id: string) {

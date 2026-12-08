@@ -2,6 +2,7 @@ import {
   Check,
   Column,
   Entity,
+  Index,
   JoinColumn,
   OneToOne,
   PrimaryColumn,
@@ -9,6 +10,7 @@ import {
 import { Member } from '../../members/entities/member.entity';
 
 @Entity('insurance_membership')
+@Index('IDX_insurance_membership_number', ['membershipNumber'])
 @Check('CHK_insurance_membership_number', `btrim("membershipNumber") <> ''`)
 export class InsuranceMembership {
   @PrimaryColumn('uuid', {

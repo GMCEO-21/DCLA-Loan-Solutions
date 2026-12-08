@@ -1,4 +1,5 @@
 import { Type } from 'class-transformer';
+import { PickType } from '@nestjs/mapped-types';
 import {
   IsInt,
   IsOptional,
@@ -39,3 +40,8 @@ export class FindInsuranceQueryDto extends InsurancePageQueryDto {
   @IsOptional()
   centerId?: string;
 }
+
+export class InsurancePremiumSummaryQueryDto extends PickType(
+  FindInsuranceQueryDto,
+  ['search', 'centerId'],
+) {}

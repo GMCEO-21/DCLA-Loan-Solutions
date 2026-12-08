@@ -6,6 +6,7 @@ import { Loan } from '../loans/loan.entity';
 import {
   FindInsuranceQueryDto,
   InsurancePageQueryDto,
+  InsurancePremiumSummaryQueryDto,
 } from './dto/find-insurance-query.dto';
 import { InsuranceCoverageTerm } from './entities/insurance-coverage-term.entity';
 import { InsuranceMembership } from './entities/insurance-membership.entity';
@@ -31,25 +32,12 @@ export class InsuranceService {
   ) {}
 
   async findAll(query: FindInsuranceQueryDto) {
-    const { page = 1, limit = 10, centerId } = query;
+    const { page = 1, limit = 10 } = query;
     const asOf = getFinancialBusinessDate();
-    const memberships = this.memberships
-      .createQueryBuilder('membership')
-      .innerJoin('membership.member', 'member')
-      .leftJoin('member.center', 'center');
-
-    if (centerId) {
-      memberships.andWhere('member.centerId = :centerId', { centerId });
-    }
-
-    const search = query.search?.trim();
-    if (search) {
-      const pattern = `%${search.replace(/[!%_]/g, '!$&')}%`;
-      memberships.andWhere(
-        `(${BORROWER_NAME} ILIKE :pattern ESCAPE '!' OR membership.membershipNumber ILIKE :pattern ESCAPE '!')`,
-        { pattern },
-      );
-    }
+    const memberships = this.filterMemberships(query).leftJoin(
+      'member.center',
+      'center',
+    );
 
     const [total, rows] = await Promise.all([
       memberships.clone().getCount(),
@@ -95,6 +83,22 @@ export class InsuranceService {
       totalPages: Math.ceil(total / limit) || 1,
       asOf,
     };
+  }
+
+  async getPremiumSummary(query: InsurancePremiumSummaryQueryDto) {
+    const summary = await this.filterMemberships(query)
+      .innerJoin(
+        InsuranceCoverageTerm,
+        'term',
+        'term.memberId = membership.memberId',
+      )
+      .select(
+        'COALESCE(SUM(term.recordedPremium), 0.00)',
+        'totalRecordedPremium',
+      )
+      .getRawOne<{ totalRecordedPremium: string }>();
+
+    return { totalRecordedPremium: summary?.totalRecordedPremium ?? '0.00' };
   }
 
   async findTerms(memberId: string, query: InsurancePageQueryDto) {
@@ -161,6 +165,29 @@ export class InsuranceService {
         daysRemaining: coverage.daysRemaining,
       },
     };
+  }
+
+  private filterMemberships(query: InsurancePremiumSummaryQueryDto) {
+    const memberships = this.memberships
+      .createQueryBuilder('membership')
+      .innerJoin('membership.member', 'member');
+
+    if (query.centerId) {
+      memberships.andWhere('member.centerId = :centerId', {
+        centerId: query.centerId,
+      });
+    }
+
+    const search = query.search?.trim();
+    if (search) {
+      const pattern = `%${search.replace(/[!%_]/g, '!$&')}%`;
+      memberships.andWhere(
+        `(${BORROWER_NAME} ILIKE :pattern ESCAPE '!' OR membership.membershipNumber ILIKE :pattern ESCAPE '!')`,
+        { pattern },
+      );
+    }
+
+    return memberships;
   }
 
   private toTerm(term: InsuranceCoverageTerm, asOf: string) {

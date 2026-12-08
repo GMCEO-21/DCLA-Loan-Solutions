@@ -73,7 +73,7 @@ export class InsuranceCoverageWriter {
             'Insurance enrollment is already recorded',
           );
         }
-        if (membership.membershipNumber !== normalizedNumber) {
+        if (membership.membershipNumber.trim() !== normalizedNumber) {
           throw new ConflictException(
             'A different insurance membership number is already recorded',
           );

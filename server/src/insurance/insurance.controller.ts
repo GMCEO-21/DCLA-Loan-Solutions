@@ -11,6 +11,7 @@ import { Roles } from '../auth/roles.decorator';
 import {
   FindInsuranceQueryDto,
   InsurancePageQueryDto,
+  InsurancePremiumSummaryQueryDto,
 } from './dto/find-insurance-query.dto';
 import { InsuranceService } from './insurance.service';
 
@@ -22,6 +23,11 @@ export class InsuranceController {
   @Get()
   findAll(@Query() query: FindInsuranceQueryDto) {
     return this.insuranceService.findAll(query);
+  }
+
+  @Get('premium-summary')
+  getPremiumSummary(@Query() query: InsurancePremiumSummaryQueryDto) {
+    return this.insuranceService.getPremiumSummary(query);
   }
 
   @Roles(ROLE.LoanProcessor)
