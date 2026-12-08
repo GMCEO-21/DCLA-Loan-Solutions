@@ -35,6 +35,8 @@ const APP_ROUTES = [
   "/admin/users",
   "/approvals",
   "/waivers",
+  "/insurance-monitoring",
+  "/insurance-requests",
 ];
 
 describe("Netlify deployment configuration", () => {

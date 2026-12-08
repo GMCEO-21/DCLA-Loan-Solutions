@@ -21,6 +21,8 @@ const protectedPaths = new Set([
   "/admin/users",
   "/approvals",
   "/waivers",
+  "/insurance-monitoring",
+  "/insurance-requests",
 ]);
 
 const homeStructuredData = {

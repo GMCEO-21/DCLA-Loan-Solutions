@@ -37,6 +37,12 @@ const RepaymentApprovalsPage = lazy(
 const LoanWaiversPage = lazy(
   () => import("@features/loans/pages/LoanWaiversPage"),
 );
+const InsuranceMonitoringPage = lazy(
+  () => import("@features/insurance/pages/InsuranceMonitoringPage"),
+);
+const InsuranceRequestsPage = lazy(
+  () => import("@features/insurance/pages/InsuranceRequestsPage"),
+);
 
 export default function AppRouter() {
   const token = useAuthStore((state) => state.token);
@@ -119,6 +125,20 @@ export default function AppRouter() {
             <Route
               path="/waivers"
               element={renderProtectedRoute("/waivers", <LoanWaiversPage />)}
+            />
+            <Route
+              path="/insurance-monitoring"
+              element={renderProtectedRoute(
+                "/insurance-monitoring",
+                <InsuranceMonitoringPage />,
+              )}
+            />
+            <Route
+              path="/insurance-requests"
+              element={renderProtectedRoute(
+                "/insurance-requests",
+                <InsuranceRequestsPage />,
+              )}
             />
             <Route path="*" element={<NotFoundPage />} />
           </Routes>

@@ -4,7 +4,7 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { In, Repository, DataSource } from 'typeorm';
+import { In, Repository, DataSource, QueryFailedError } from 'typeorm';
 import { Member } from './entities/member.entity';
 import { Center } from '../centers/entities/center.entity';
 import { Loan } from '../loans/loan.entity';
@@ -203,7 +203,26 @@ export class MembersService {
         );
       }
 
-      await manager.delete(Member, { id });
+      try {
+        await manager.delete(Member, { id });
+      } catch (error) {
+        if (error instanceof QueryFailedError) {
+          const driverError = error.driverError as {
+            code?: string;
+            constraint?: string;
+          };
+          if (
+            driverError.code === '23503' &&
+            (driverError.constraint === 'FK_insurance_membership_member' ||
+              driverError.constraint === 'FK_insurance_request_member')
+          ) {
+            throw new ConflictException(
+              'Member cannot be deleted because insurance records exist',
+            );
+          }
+        }
+        throw error;
+      }
     });
   }
 
