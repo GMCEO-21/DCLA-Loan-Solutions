@@ -21,7 +21,8 @@ const protectedPaths = new Set([
   "/admin/users",
   "/approvals",
   "/waivers",
-  ...(import.meta.env.DEV ? ["/insurance-monitoring"] : []),
+  "/insurance-monitoring",
+  "/insurance-requests",
 ]);
 
 const homeStructuredData = {

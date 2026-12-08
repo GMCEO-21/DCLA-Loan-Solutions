@@ -27,7 +27,12 @@ import DashboardLayout from "@components/layout/PrivateLayout";
 import { CentersAPI } from "@features/centers/api";
 import { centerKeys } from "@features/centers/hooks/useCenters";
 import { getApiErrorMessage } from "@utils/apiError";
-import { useInsuranceList, useInsuranceTerms } from "../hooks/useInsurance";
+import { InsuranceCoverageProofButton } from "../components/InsuranceCoverageProof";
+import {
+  useInsuranceList,
+  useInsurancePremiumSummary,
+  useInsuranceTerms,
+} from "../hooks/useInsurance";
 import type { InsuranceCoverageTerm, InsuranceMembership } from "../types";
 
 const PAGE_SIZE = 10;
@@ -39,6 +44,16 @@ const date = new Intl.DateTimeFormat("en-PH", {
   dateStyle: "medium",
   timeZone: "UTC",
 });
+
+function formatPremiumTotal(value: string) {
+  const [integer, fraction = ""] = value.split(".");
+  return currency
+    .formatToParts(BigInt(integer))
+    .map((part) =>
+      part.type === "fraction" ? fraction.padEnd(2, "0") : part.value,
+    )
+    .join("");
+}
 
 function CoverageTermCells({ term }: { term: InsuranceCoverageTerm | null }) {
   return (
@@ -95,12 +110,12 @@ export default function InsuranceMonitoringPage() {
     ({ signal }) => CentersAPI.getOptions(signal),
     { staleTime: 5 * 60_000 },
   );
-  const recordsQuery = useInsuranceList({
-    page,
-    limit: PAGE_SIZE,
+  const filters = {
     search: debouncedSearch || undefined,
     centerId: centerId || undefined,
-  });
+  };
+  const recordsQuery = useInsuranceList({ ...filters, page, limit: PAGE_SIZE });
+  const premiumSummaryQuery = useInsurancePremiumSummary(filters);
   const historyQuery = useInsuranceTerms(
     selectedRecord?.memberId,
     selectedRecord !== null,
@@ -184,6 +199,29 @@ export default function InsuranceMonitoringPage() {
         </Alert>
       )}
 
+      {premiumSummaryQuery.isError ? (
+        <RequestErrorAlert
+          message={`Unable to load the total for recorded insurance payments. ${getApiErrorMessage(premiumSummaryQuery.error)}`}
+          onRetry={() => premiumSummaryQuery.refetch()}
+        />
+      ) : premiumSummaryQuery.data ? (
+        <Typography variant="body2" sx={{ mb: 1 }}>
+          Total recorded insurance payments for matching records{" "}
+          <Box component="strong">
+            {formatPremiumTotal(premiumSummaryQuery.data.totalRecordedPremium)}
+          </Box>
+        </Typography>
+      ) : (
+        <Typography
+          role="status"
+          variant="body2"
+          color="text.secondary"
+          sx={{ mb: 1 }}
+        >
+          Loading total recorded insurance payments…
+        </Typography>
+      )}
+
       {records && (
         <Typography variant="body2" color="text.secondary" sx={{ mb: 1 }}>
           Coverage status as of {date.format(new Date(records.asOf))} (Manila
@@ -208,7 +246,7 @@ export default function InsuranceMonitoringPage() {
                 <TableCell>Borrower</TableCell>
                 <TableCell>Center</TableCell>
                 <TableCell>Membership number</TableCell>
-                <TableCell align="right">Recorded premium</TableCell>
+                <TableCell align="right">Recorded insurance payment</TableCell>
                 <TableCell>Enrollment date</TableCell>
                 <TableCell>Valid until</TableCell>
                 <TableCell>Status</TableCell>
@@ -299,21 +337,31 @@ export default function InsuranceMonitoringPage() {
               No coverage terms recorded.
             </Typography>
           )}
-          {history && history.items.length > 0 && (
+          {selectedRecord && history && history.items.length > 0 && (
             <TableContainer>
               <Table size="small" aria-label="Insurance coverage terms">
                 <TableHead>
                   <TableRow>
-                    <TableCell align="right">Recorded premium</TableCell>
+                    <TableCell align="right">
+                      Recorded insurance payment
+                    </TableCell>
                     <TableCell>Enrollment date</TableCell>
                     <TableCell>Valid until</TableCell>
                     <TableCell>Status</TableCell>
+                    <TableCell align="right">Coverage proof</TableCell>
                   </TableRow>
                 </TableHead>
                 <TableBody>
                   {history.items.map((term) => (
                     <TableRow key={term.id}>
                       <CoverageTermCells term={term} />
+                      <TableCell align="right">
+                        <InsuranceCoverageProofButton
+                          borrowerName={selectedRecord.borrowerName}
+                          membershipNumber={selectedRecord.membershipNumber}
+                          term={term}
+                        />
+                      </TableCell>
                     </TableRow>
                   ))}
                 </TableBody>

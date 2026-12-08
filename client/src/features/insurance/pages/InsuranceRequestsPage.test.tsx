@@ -1,0 +1,225 @@
+import {
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
+import type { ReactNode } from "react";
+import { QueryClient, QueryClientProvider } from "react-query";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { useAuthStore } from "@features/auth/authStore";
+import api from "@utils/api";
+import { getManilaBusinessDate } from "@utils/dateTime";
+import type { InsuranceRequest, InsuranceRequestMember } from "../types";
+import InsuranceRequestsPage from "./InsuranceRequestsPage";
+
+vi.mock("@components/layout/PrivateLayout", () => ({
+  default: ({ children }: { children: ReactNode }) => <>{children}</>,
+}));
+vi.mock("@utils/api", () => ({ default: { get: vi.fn(), post: vi.fn() } }));
+
+const requestPath = "/insurance/requests";
+const actorId = "staff-1";
+const previousTerm = {
+  id: "term-1",
+  enrolledOn: "2026-12-04",
+  validUntil: "2027-06-04",
+  suspendedOn: null,
+};
+const borrower: InsuranceRequestMember = {
+  memberId: "member-1",
+  borrowerName: "Ada Rivera",
+  centerId: "center-1",
+  centerName: "Mabini Center",
+  membershipNumber: "INS-0104",
+  latestTerm: previousTerm,
+};
+const pending: InsuranceRequest = {
+  id: "request-1",
+  memberId: borrower.memberId,
+  borrowerName: borrower.borrowerName,
+  centerId: borrower.centerId,
+  centerName: borrower.centerName,
+  membershipNumber: borrower.membershipNumber,
+  kind: "renewal",
+  status: "pending",
+  proposedOn: "2027-05-20",
+  recordedPremium: "400.25",
+  createdAt: "2027-05-19T16:20:00Z",
+  submittedById: actorId,
+  submittedByName: "Fictional Staff",
+  decidedById: null,
+  decidedByName: null,
+  decidedAt: null,
+  expectedTerm: previousTerm,
+  approvedTerm: null,
+};
+
+function page<T>(items: T[]) {
+  return {
+    data: { items, page: 1, limit: 10, total: items.length, totalPages: 1 },
+  };
+}
+
+function renderPage(role: string) {
+  useAuthStore.setState({
+    user: { id: actorId, email: "staff@example.test", role },
+  });
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  });
+
+  return render(
+    <QueryClientProvider client={queryClient}>
+      <InsuranceRequestsPage />
+    </QueryClientProvider>,
+  );
+}
+
+const get = vi.mocked(api.get);
+const post = vi.mocked(api.post);
+
+describe("Insurance request staff workflow", () => {
+  beforeEach(() => {
+    get.mockReset();
+    post.mockReset();
+  });
+
+  it("submits a renewal with the selected term, date and insurance payment as a cashier", async () => {
+    let submitted = false;
+    get.mockImplementation(async (url, config) => {
+      if (url === `${requestPath}/members`) {
+        return page(config?.params?.search ? [borrower] : []);
+      }
+      return page(submitted ? [pending] : []);
+    });
+    post.mockImplementation(async () => {
+      submitted = true;
+      return { data: pending };
+    });
+
+    renderPage("cashier");
+    fireEvent.click(
+      screen.getByRole("button", { name: "New insurance request" }),
+    );
+    const dialog = await screen.findByRole("dialog");
+    fireEvent.change(within(dialog).getByRole("textbox", { name: /search/i }), {
+      target: { value: "  Ada Rivera  " },
+    });
+    fireEvent.click(
+      await within(dialog).findByRole("button", { name: /Ada Rivera/ }),
+    );
+    expect(get).toHaveBeenCalledWith(
+      `${requestPath}/members`,
+      expect.objectContaining({
+        params: expect.objectContaining({ search: "Ada Rivera" }),
+      }),
+    );
+
+    const date = within(dialog).getByLabelText(/coverage start date/i);
+    expect(date).toHaveValue(getManilaBusinessDate());
+    fireEvent.change(date, { target: { value: "2027-05-20" } });
+    fireEvent.change(within(dialog).getByLabelText(/insurance payment/i), {
+      target: { value: "400.25" },
+    });
+    fireEvent.click(
+      within(dialog).getByRole("button", { name: "Submit request" }),
+    );
+
+    expect(
+      await screen.findByText("Insurance request submitted for confirmation."),
+    ).toBeVisible();
+    expect(post).toHaveBeenCalledOnce();
+    expect(post).toHaveBeenCalledWith(requestPath, {
+      memberId: borrower.memberId,
+      kind: "renewal",
+      expectedTermId: previousTerm.id,
+      proposedOn: "2027-05-20",
+      recordedPremium: "400.25",
+    });
+    await screen.findByRole("row", { name: /Ada Rivera/ });
+    expect(screen.queryByRole("button", { name: /review request/ })).toBeNull();
+  });
+
+  it("confirms an admin's own request without sending overrides, then shows the proof action", async () => {
+    let saved: InsuranceRequest = pending;
+    get.mockImplementation(async () => page([saved]));
+    post.mockImplementation(async () => {
+      saved = {
+        ...pending,
+        status: "approved",
+        decidedById: actorId,
+        decidedByName: "Fictional Staff",
+        decidedAt: "2027-05-20T01:00:00Z",
+        approvedTerm: {
+          id: "term-2",
+          enrolledOn: "2027-05-20",
+          validUntil: "2027-11-20",
+          suspendedOn: null,
+        },
+      };
+      return { data: saved };
+    });
+
+    renderPage("admin");
+    fireEvent.click(
+      await screen.findByRole("button", {
+        name: /review request for Ada Rivera/i,
+      }),
+    );
+    const dialog = await screen.findByRole("dialog", {
+      name: "Review insurance request",
+    });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Approve" }));
+    expect(post).not.toHaveBeenCalled();
+    fireEvent.click(
+      within(dialog).getByRole("button", { name: "Confirm approval" }),
+    );
+    expect(
+      await screen.findByRole("button", { name: /view proof for Ada Rivera/i }),
+    ).toBeVisible();
+    expect(post).toHaveBeenCalledExactlyOnceWith(
+      `${requestPath}/${pending.id}/approve`,
+      {},
+    );
+    await waitFor(() => expect(dialog).not.toBeInTheDocument());
+  });
+
+  it("lets a manager reject after confirmation and prevents self-approval", async () => {
+    let saved: InsuranceRequest = pending;
+    get.mockImplementation(async () => page([saved]));
+    post.mockImplementation(async () => {
+      saved = { ...pending, status: "rejected" };
+      return { data: saved };
+    });
+
+    renderPage("manager");
+    expect(
+      screen.queryByRole("button", { name: "New insurance request" }),
+    ).toBeNull();
+    fireEvent.click(
+      await screen.findByRole("button", {
+        name: /review request for Ada Rivera/i,
+      }),
+    );
+    const dialog = await screen.findByRole("dialog", {
+      name: "Review insurance request",
+    });
+    expect(
+      within(dialog).getByRole("button", { name: "Approve" }),
+    ).toBeDisabled();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Reject" }));
+    expect(post).not.toHaveBeenCalled();
+    fireEvent.click(
+      within(dialog).getByRole("button", { name: "Confirm rejection" }),
+    );
+    expect(
+      await screen.findByText("Insurance request rejected."),
+    ).toBeVisible();
+    expect(post).toHaveBeenCalledExactlyOnceWith(
+      `${requestPath}/${pending.id}/reject`,
+      {},
+    );
+  });
+});

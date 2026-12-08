@@ -274,7 +274,7 @@ export function ReloanDialog({
           </Card>
         ) : null}
 
-        {import.meta.env.DEV && open && activeLoan?.id && (
+        {open && activeLoan?.id && (
           <InsuranceReloanReminder key={activeLoan.id} loanId={activeLoan.id} />
         )}
 

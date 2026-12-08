@@ -20,6 +20,7 @@ vi.mock("@components/layout/PrivateLayout", () => ({
 vi.mock("@utils/api", () => ({ default: { get: vi.fn() } }));
 
 const center = { id: "center-1", name: "Mabini Center" };
+const summaryPath = "/insurance/premium-summary";
 const term: InsuranceCoverageTerm = {
   id: "term-1",
   enrolledOn: "2026-12-04",
@@ -60,6 +61,10 @@ function page<T>(items: T[], options: { page?: number; total?: number } = {}) {
   };
 }
 
+function premiumSummary(totalRecordedPremium = "0.00") {
+  return { data: { totalRecordedPremium } };
+}
+
 function renderPage() {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false } },
@@ -81,6 +86,11 @@ describe("Insurance monitoring API integration", () => {
   it("requests filtered pages from the server and resets pagination on filter changes", async () => {
     get.mockImplementation(async (url, config) => {
       if (url === "/centers/options") return { data: [center] };
+      if (url === summaryPath) {
+        if (config?.params?.centerId) return premiumSummary("400.25");
+        if (config?.params?.search) return premiumSummary("690.25");
+        return premiumSummary("8970.25");
+      }
       if (url !== "/insurance") throw new Error(`Unexpected request ${url}`);
       if (config?.params?.search) return page([ada]);
       return config?.params?.page === 2
@@ -92,10 +102,14 @@ describe("Insurance monitoring API integration", () => {
     const firstRow = await screen.findByRole("row", { name: /Ada Rivera/i });
     expect(within(firstRow).getByText(/400\.25/)).toBeInTheDocument();
     expect(within(firstRow).getByText("Expiring soon")).toBeInTheDocument();
+    expect(await screen.findByText(/8,970\.25/)).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: /next page/i }));
     const secondRow = await screen.findByRole("row", { name: /Ben Santos/i });
-    expect(within(secondRow).getByText("No coverage recorded")).toBeInTheDocument();
+    expect(
+      within(secondRow).getByText("No coverage recorded"),
+    ).toBeInTheDocument();
+    expect(screen.getByText(/8,970\.25/)).toBeInTheDocument();
 
     fireEvent.change(screen.getByRole("textbox", { name: /search/i }), {
       target: { value: "  INS-0104 " },
@@ -108,6 +122,7 @@ describe("Insurance monitoring API integration", () => {
         }),
       ),
     );
+    expect(await screen.findByText(/690\.25/)).toBeInTheDocument();
 
     fireEvent.mouseDown(screen.getByRole("combobox", { name: "Center" }));
     fireEvent.click(await screen.findByRole("option", { name: center.name }));
@@ -119,19 +134,31 @@ describe("Insurance monitoring API integration", () => {
         }),
       ),
     );
+    expect(get).toHaveBeenCalledWith(
+      summaryPath,
+      expect.objectContaining({
+        params: { search: "INS-0104", centerId: center.id },
+      }),
+    );
+    const total = await screen.findByText(
+      /^Total recorded insurance payments for matching records$/,
+    );
+    expect(await within(total).findByText(/400\.25/)).toBeInTheDocument();
   });
 
   it("loads coverage history on demand and keeps members separate if an old request finishes late", async () => {
-    let resolveAda: (value: ReturnType<typeof page<InsuranceCoverageTerm>>) => void =
-      () => undefined;
-    const pendingAda = new Promise<ReturnType<typeof page<InsuranceCoverageTerm>>>(
-      (resolve) => {
-        resolveAda = resolve;
-      },
-    );
+    let resolveAda: (
+      value: ReturnType<typeof page<InsuranceCoverageTerm>>,
+    ) => void = () => undefined;
+    const pendingAda = new Promise<
+      ReturnType<typeof page<InsuranceCoverageTerm>>
+    >((resolve) => {
+      resolveAda = resolve;
+    });
     let adaSignal: AbortSignal | undefined;
     get.mockImplementation(async (url, config) => {
       if (url === "/centers/options") return { data: [] };
+      if (url === summaryPath) return premiumSummary();
       if (url === "/insurance") return page([ada, ben]);
       if (url === `/insurance/${ada.memberId}/terms`) {
         adaSignal = config?.signal as AbortSignal | undefined;
@@ -159,19 +186,63 @@ describe("Insurance monitoring API integration", () => {
     await waitFor(() => expect(firstDialog).not.toBeInTheDocument());
     expect(adaSignal?.aborted).toBe(true);
 
-    fireEvent.click(screen.getByRole("button", { name: "View history for Ben Santos" }));
+    fireEvent.click(
+      screen.getByRole("button", { name: "View history for Ben Santos" }),
+    );
     const secondDialog = await screen.findByRole("dialog", {
       name: "Coverage history",
     });
-    expect(await within(secondDialog).findByText(/no coverage/i)).toBeInTheDocument();
+    expect(
+      await within(secondDialog).findByText(/no coverage/i),
+    ).toBeInTheDocument();
     await act(async () => resolveAda(page([term])));
     expect(within(secondDialog).queryByText(/400\.25/)).not.toBeInTheDocument();
+    expect(
+      within(secondDialog).queryByRole("button", { name: /view proof/i }),
+    ).not.toBeInTheDocument();
+  });
+
+  it("offers a reprint for a suspended historical term", async () => {
+    const previous: InsuranceCoverageTerm = {
+      id: "term-2",
+      enrolledOn: "2026-01-31",
+      validUntil: "2026-07-31",
+      suspendedOn: "2026-06-20",
+      recordedPremium: "380.00",
+      status: "Suspended",
+      showRenewalReminder: false,
+    };
+    get.mockImplementation(async (url) => {
+      if (url === "/centers/options") return { data: [] };
+      if (url === summaryPath) return premiumSummary("780.25");
+      if (url === "/insurance") return page([ada]);
+      if (url === `/insurance/${ada.memberId}/terms`)
+        return page([term, previous]);
+      throw new Error(`Unexpected request ${url}`);
+    });
+
+    renderPage();
+    fireEvent.click(
+      await screen.findByRole("button", {
+        name: "View history for Ada Rivera",
+      }),
+    );
+    const history = screen.getByRole("dialog", { name: "Coverage history" });
+    const previousRow = await within(history).findByRole("row", {
+      name: /suspended/i,
+    });
+    expect(
+      within(previousRow).getByRole("button", {
+        name: /view proof for Ada Rivera, 2026-01-31/i,
+      }),
+    ).toBeInTheDocument();
   });
 
   it("shows a retryable error and handles a successful empty response", async () => {
     let failed = false;
     get.mockImplementation(async (url) => {
       if (url === "/centers/options") return { data: [] };
+      if (url === summaryPath) return premiumSummary();
       if (!failed) {
         failed = true;
         throw new AxiosError("Network Error");
@@ -183,7 +254,34 @@ describe("Insurance monitoring API integration", () => {
     const alert = await screen.findByRole("alert");
     expect(alert).toHaveTextContent(/unable to connect/i);
     fireEvent.click(within(alert).getByRole("button", { name: /retry/i }));
-    expect(await screen.findByText(/no insurance (memberships|records)/i)).toBeInTheDocument();
+    expect(
+      await screen.findByText(/no insurance (memberships|records)/i),
+    ).toBeInTheDocument();
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+
+  it("keeps coverage history available while retrying a failed payment total", async () => {
+    let summaryFailed = false;
+    get.mockImplementation(async (url) => {
+      if (url === "/centers/options") return { data: [] };
+      if (url === "/insurance") return page([ada]);
+      if (url === summaryPath && summaryFailed) return premiumSummary("450.00");
+      if (url === summaryPath) {
+        summaryFailed = true;
+        throw new AxiosError("Network Error");
+      }
+      throw new Error(`Unexpected request ${url}`);
+    });
+
+    renderPage();
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent(/unable to load the total/i);
+    expect(
+      await screen.findByRole("button", {
+        name: "View history for Ada Rivera",
+      }),
+    ).toBeEnabled();
+    fireEvent.click(within(alert).getByRole("button", { name: /retry/i }));
+    expect(await screen.findByText(/450\.00/)).toBeInTheDocument();
   });
 });

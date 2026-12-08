@@ -64,13 +64,23 @@ describe("Application navigation", () => {
         "Transactions",
         "Approvals",
         "Waivers",
+        "Insurance Monitoring",
+        "Insurance Requests",
       ],
     ],
     [
       "manager",
-      ["Dashboard", "Portfolio", "Transactions", "Approvals", "Waivers"],
+      [
+        "Dashboard",
+        "Portfolio",
+        "Transactions",
+        "Approvals",
+        "Waivers",
+        "Insurance Monitoring",
+        "Insurance Requests",
+      ],
     ],
-    ["cashier", ["Collections", "Transactions"]],
+    ["cashier", ["Collections", "Transactions", "Insurance Requests"]],
     ["loan processor", ["Members", "Centers", "Transactions"]],
   ])("preserves authorized desktop navigation for %s", (role, labels) => {
     const { container } = setup(role as string);

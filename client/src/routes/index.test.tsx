@@ -110,6 +110,38 @@ describe("AppRouter public routes", () => {
     );
   });
 
+  it.each(["/insurance-monitoring", "/insurance-requests"])(
+    "requires sign-in for %s on direct navigation",
+    async (path) => {
+      renderRoute(path);
+      expect(
+        await screen.findByRole("heading", { name: "Welcome Back" }),
+      ).toBeInTheDocument();
+      expect(screen.getByTestId("route-location")).toHaveTextContent("/login");
+    },
+  );
+
+  it("keeps an authenticated cashier out of the management-only monitoring route", async () => {
+    useAuthStore.setState({
+      token: "access-token",
+      user: {
+        id: "cashier-1",
+        email: "cashier@dcla.test",
+        firstName: "Fixture",
+        lastName: "Cashier",
+        role: "cashier",
+      },
+      isAuthenticated: true,
+      isInitialized: true,
+    });
+    renderRoute("/insurance-monitoring");
+    expect(await screen.findByText("Access Restricted")).toBeInTheDocument();
+    expect(document.querySelector('meta[name="robots"]')).toHaveAttribute(
+      "content",
+      "noindex,nofollow",
+    );
+  });
+
   it("renders a noindex Not Found page for unknown routes", async () => {
     renderRoute("/missing-page");
 
