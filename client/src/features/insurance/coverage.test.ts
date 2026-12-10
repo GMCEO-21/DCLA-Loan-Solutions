@@ -7,29 +7,41 @@ const enrollment = {
 };
 
 describe("insurance coverage dates", () => {
-  it("covers enrollment through the inclusive six-month date", () => {
-    expect(enrollment.validUntil).toBe("2027-06-04");
+  it.each([
+    ["2026-07-22", "2027-01-18"],
+    ["2026-07-23", "2027-01-19"],
+    ["2026-12-01", "2027-05-30"],
+    ["2027-09-01", "2028-02-28"],
+    ["", ""],
+    ["2027-02-30", ""],
+    ["9999-12-31", ""],
+  ])("uses a 180-day expiry for %s", (start, end) => {
+    expect(getValidUntil(start)).toBe(end);
+  });
+
+  it("covers enrollment through the inclusive 180-day expiry", () => {
+    expect(enrollment.validUntil).toBe("2027-06-02");
     expect(getCoverageState(enrollment, "2026-12-03").status).toBe("Upcoming");
     expect(getCoverageState(enrollment, "2026-12-04").status).toBe("Active");
-    expect(getCoverageState(enrollment, "2027-06-04").status).toBe("Active");
-    expect(getCoverageState(enrollment, "2027-06-05")).toEqual({
+    expect(getCoverageState(enrollment, "2027-06-02").status).toBe("Active");
+    expect(getCoverageState(enrollment, "2027-06-03")).toEqual({
       status: "Expired",
       showRenewalReminder: false,
     });
   });
 
   it.each([
-    ["2026-08-31", "2027-02-28"],
-    ["2027-08-31", "2028-02-29"],
-  ])("clamps %s to the last day of the target month", (start, expected) => {
+    ["2026-08-31", "2027-02-27"],
+    ["2027-08-31", "2028-02-27"],
+  ])("adds 180 days across February for %s", (start, expected) => {
     expect(getValidUntil(start)).toBe(expected);
   });
 
   it("flags active coverage at 59 days and leaves the reminder off at 60 days", () => {
-    expect(getCoverageState(enrollment, "2027-04-05").showRenewalReminder).toBe(
+    expect(getCoverageState(enrollment, "2027-04-03").showRenewalReminder).toBe(
       false,
     );
-    expect(getCoverageState(enrollment, "2027-04-06").showRenewalReminder).toBe(
+    expect(getCoverageState(enrollment, "2027-04-04").showRenewalReminder).toBe(
       true,
     );
   });
@@ -49,8 +61,8 @@ describe("insurance coverage dates", () => {
       status: "Suspended",
       showRenewalReminder: false,
     });
-    expect(previousTerm.validUntil).toBe("2027-06-04");
-    expect(renewedTerm.validUntil).toBe("2027-11-20");
+    expect(previousTerm.validUntil).toBe("2027-06-02");
+    expect(renewedTerm.validUntil).toBe("2027-11-16");
     expect(getCoverageState(renewedTerm, renewalDate)).toEqual({
       status: "Active",
       showRenewalReminder: false,

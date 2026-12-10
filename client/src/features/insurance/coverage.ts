@@ -1,4 +1,4 @@
-const COVERAGE_MONTHS = 6;
+const COVERAGE_DAYS = 180;
 const RENEWAL_REMINDER_DAYS = 60;
 const MILLISECONDS_PER_DAY = 86_400_000;
 
@@ -9,17 +9,20 @@ export type CoverageDates = {
 };
 
 export function getValidUntil(enrolledOn: string): string {
-  const lastDayOfTargetMonth = new Date(enrolledOn);
-  const enrollmentDay = lastDayOfTargetMonth.getUTCDate();
-  // Day zero of the following month gives the target month's last day.
-  lastDayOfTargetMonth.setUTCMonth(
-    lastDayOfTargetMonth.getUTCMonth() + COVERAGE_MONTHS + 1,
-    0,
-  );
-  lastDayOfTargetMonth.setUTCDate(
-    Math.min(enrollmentDay, lastDayOfTargetMonth.getUTCDate()),
-  );
-  return lastDayOfTargetMonth.toISOString().slice(0, 10);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(enrolledOn)) return "";
+
+  const validUntil = new Date(`${enrolledOn}T00:00:00Z`);
+  if (
+    Number.isNaN(validUntil.getTime()) ||
+    validUntil.getUTCFullYear() === 0 ||
+    validUntil.toISOString().slice(0, 10) !== enrolledOn
+  ) {
+    return "";
+  }
+  validUntil.setUTCDate(validUntil.getUTCDate() + COVERAGE_DAYS);
+  return validUntil.getUTCFullYear() > 9999
+    ? ""
+    : validUntil.toISOString().slice(0, 10);
 }
 
 export function getCoverageState(term: CoverageDates, asOf: string) {

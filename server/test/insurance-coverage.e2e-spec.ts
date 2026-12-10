@@ -721,13 +721,13 @@ describeWithPostgres('Insurance coverage against isolated PostgreSQL', () => {
       }
     });
 
-    it('persists six calendar months and changes coverage status the day after expiry', async () => {
+    it('persists a 180-day term and changes coverage status the day after expiry', async () => {
       const enrollment = initialEnrollment();
       const term = await writer.recordEnrollment(enrollment);
       expect(term).toMatchObject({
         memberId: fixtureMemberId,
         enrolledOn: enrollment.enrolledOn,
-        validUntil: '2027-06-04',
+        validUntil: '2027-06-02',
         suspendedOn: null,
         recordedPremium: enrollment.recordedPremium,
       });
@@ -744,8 +744,8 @@ describeWithPostgres('Insurance coverage against isolated PostgreSQL', () => {
         suspendedOn: null,
         recordedPremium: term.recordedPremium,
       };
-      await readHistoryOn('2027-06-04').expect(200, {
-        asOf: '2027-06-04',
+      await readHistoryOn('2027-06-02').expect(200, {
+        asOf: '2027-06-02',
         items: [
           { ...responseTerm, status: 'Active', showRenewalReminder: true },
         ],
@@ -754,8 +754,8 @@ describeWithPostgres('Insurance coverage against isolated PostgreSQL', () => {
         total: 1,
         totalPages: 1,
       });
-      await readHistoryOn('2027-06-05').expect(200, {
-        asOf: '2027-06-05',
+      await readHistoryOn('2027-06-03').expect(200, {
+        asOf: '2027-06-03',
         items: [
           { ...responseTerm, status: 'Expired', showRenewalReminder: false },
         ],
@@ -767,16 +767,13 @@ describeWithPostgres('Insurance coverage against isolated PostgreSQL', () => {
     });
 
     it.each([
-      ['2026-08-31', '2027-02-28'],
-      ['2027-08-31', '2028-02-29'],
-    ])(
-      'clamps an enrollment on %s to the last day of February',
-      async (enrolledOn, validUntil) => {
-        await expect(
-          writer.recordEnrollment({ ...initialEnrollment(), enrolledOn }),
-        ).resolves.toMatchObject({ validUntil });
-      },
-    );
+      ['2026-08-31', '2027-02-27'],
+      ['2027-08-31', '2028-02-27'],
+    ])('adds 180 days to enrollment on %s', async (enrolledOn, validUntil) => {
+      await expect(
+        writer.recordEnrollment({ ...initialEnrollment(), enrolledOn }),
+      ).resolves.toMatchObject({ validUntil });
+    });
 
     it('enrolls an existing matching membership without replacing its number', async () => {
       const enrollment = initialEnrollment();
@@ -795,7 +792,7 @@ describeWithPostgres('Insurance coverage against isolated PostgreSQL', () => {
 
       await expect(writer.recordEnrollment(enrollment)).resolves.toMatchObject({
         memberId: fixtureMemberId,
-        validUntil: '2027-06-04',
+        validUntil: '2027-06-02',
       });
       expect(await memberships().findBy({ memberId: fixtureMemberId })).toEqual(
         [membership],
@@ -834,7 +831,7 @@ describeWithPostgres('Insurance coverage against isolated PostgreSQL', () => {
       expect(renewed).toMatchObject({
         memberId: fixtureMemberId,
         enrolledOn: renewedOn,
-        validUntil: '2027-11-20',
+        validUntil: '2027-11-16',
         recordedPremium: null,
         suspendedOn: null,
       });
@@ -845,7 +842,7 @@ describeWithPostgres('Insurance coverage against isolated PostgreSQL', () => {
           {
             id: renewed.id,
             enrolledOn: renewedOn,
-            validUntil: '2027-11-20',
+            validUntil: '2027-11-16',
             recordedPremium: null,
             suspendedOn: null,
             status: 'Active',
@@ -854,7 +851,7 @@ describeWithPostgres('Insurance coverage against isolated PostgreSQL', () => {
           {
             id: previous.id,
             enrolledOn: enrollment.enrolledOn,
-            validUntil: '2027-06-04',
+            validUntil: '2027-06-02',
             recordedPremium: enrollment.recordedPremium,
             suspendedOn: renewedOn,
             status: 'Suspended',
@@ -991,7 +988,7 @@ describeWithPostgres('Insurance coverage against isolated PostgreSQL', () => {
           {
             id: previous.id,
             suspendedOn: null,
-            validUntil: '2027-06-04',
+            validUntil: '2027-06-02',
             recordedPremium: '400.25',
           },
         ],

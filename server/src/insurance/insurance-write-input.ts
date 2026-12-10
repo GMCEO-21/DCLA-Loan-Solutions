@@ -1,4 +1,5 @@
 import { BadRequestException } from '@nestjs/common';
+import { parseDateOnly } from '../common/date-only';
 import { getInsuranceValidUntil } from './insurance-coverage';
 
 export function normalizeInsuranceMembershipNumber(
@@ -18,16 +19,34 @@ export function normalizeInsuranceMembershipNumber(
 export function resolveInsuranceValidUntil(
   date: string,
   field: string,
+  existingValidUntil?: string | null,
 ): string {
   if (typeof date !== 'string' || date.length !== 10) {
     throw new BadRequestException(`${field} must use YYYY-MM-DD format`);
+  }
+  if (existingValidUntil != null) {
+    try {
+      parseDateOnly(date);
+      parseDateOnly(existingValidUntil);
+    } catch (error) {
+      if (!(error instanceof RangeError)) throw error;
+      throw new BadRequestException(
+        'Enrollment and Valid until must be valid calendar dates in YYYY-MM-DD format',
+      );
+    }
+    if (existingValidUntil < date) {
+      throw new BadRequestException(
+        'Valid until cannot be before the enrollment date',
+      );
+    }
+    return existingValidUntil;
   }
   try {
     return getInsuranceValidUntil(date);
   } catch (error) {
     if (error instanceof RangeError) {
       throw new BadRequestException(
-        `${field} must support a valid six-month coverage term in YYYY-MM-DD format`,
+        `${field} must support a valid 180-day coverage term in YYYY-MM-DD format`,
       );
     }
     throw error;

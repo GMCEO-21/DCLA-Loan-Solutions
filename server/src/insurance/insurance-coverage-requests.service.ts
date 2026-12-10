@@ -39,6 +39,7 @@ interface SubmitInsuranceRequestInput {
   recordedPremium?: string | null;
   expectedTermId?: string | null;
   existingMembershipNumber?: string | null;
+  existingValidUntil?: string | null;
 }
 
 interface DecideInsuranceRequestInput {
@@ -84,14 +85,23 @@ export class InsuranceCoverageRequestsService {
     recordedPremium,
     expectedTermId = null,
     existingMembershipNumber,
+    existingValidUntil = null,
   }: SubmitInsuranceRequestInput): Promise<InsuranceCoverageRequest> {
     validateId(memberId, 'memberId');
     validateId(submittedById, 'submittedById');
-    resolveInsuranceValidUntil(proposedOn, 'proposedOn');
     const premium = normalizeInsuranceRecordedPremium(recordedPremium);
     const existingNumber = normalizeExistingRiseNumber(
       existingMembershipNumber,
     );
+    if (
+      existingValidUntil !== null &&
+      (kind !== 'enrollment' || !existingNumber)
+    ) {
+      throw new BadRequestException(
+        'Valid until from Sheets requires an existing RISE number on a first enrollment',
+      );
+    }
+    resolveInsuranceValidUntil(proposedOn, 'proposedOn', existingValidUntil);
     if (kind === 'enrollment') {
       if (expectedTermId !== null) {
         throw new BadRequestException(
@@ -146,6 +156,7 @@ export class InsuranceCoverageRequestsService {
         status: 'pending',
         proposedOn,
         membershipNumber: existingNumber,
+        existingValidUntil,
         recordedPremium: premium,
         expectedTermId,
         decidedById: null,
@@ -191,6 +202,7 @@ export class InsuranceCoverageRequestsService {
             memberId,
             membershipNumber,
             enrolledOn: proposedOn,
+            existingValidUntil: request.existingValidUntil,
             recordedPremium,
           },
           manager,
