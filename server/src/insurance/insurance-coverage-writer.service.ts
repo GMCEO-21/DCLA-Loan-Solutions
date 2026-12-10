@@ -27,6 +27,7 @@ interface EnrollmentInput {
   memberId: string;
   membershipNumber: string;
   enrolledOn: string;
+  existingValidUntil?: string | null;
   recordedPremium?: string | null;
 }
 
@@ -46,6 +47,7 @@ export class InsuranceCoverageWriter {
       memberId,
       membershipNumber,
       enrolledOn,
+      existingValidUntil,
       recordedPremium,
     }: EnrollmentInput,
     transactionManager?: EntityManager,
@@ -57,7 +59,11 @@ export class InsuranceCoverageWriter {
         'A valid insurance membership number is required',
       );
     }
-    const validUntil = resolveInsuranceValidUntil(enrolledOn, 'enrolledOn');
+    const validUntil = resolveInsuranceValidUntil(
+      enrolledOn,
+      'enrolledOn',
+      existingValidUntil,
+    );
     const premium = normalizeInsuranceRecordedPremium(recordedPremium);
 
     return this.withTransaction(transactionManager, async (manager) => {

@@ -12,6 +12,7 @@ import {
 import RequestErrorAlert from "@components/common/RequestErrorAlert";
 import { getApiErrorMessage } from "@utils/apiError";
 import { formatRecordedTimestamp } from "@utils/dateTime";
+import { getValidUntil } from "../coverage";
 import {
   useApproveInsuranceRequest,
   useRejectInsuranceRequest,
@@ -46,6 +47,9 @@ export function InsuranceRequestReviewDialog({
   const term = request.expectedTerm;
   const membershipNumber =
     request.existingMembershipNumber ?? request.membershipNumber;
+  const validUntil =
+    request.existingValidUntil ??
+    (request.proposedOn ? getValidUntil(request.proposedOn) : "");
 
   const chooseDecision = (nextDecision: Decision | null) => {
     approve.reset();
@@ -112,8 +116,22 @@ export function InsuranceRequestReviewDialog({
               <dd>{membershipNumber}</dd>
             </>
           )}
-          <dt>Coverage start date</dt>
+          <dt>
+            {request.existingValidUntil
+              ? "Enrollment date from Sheets"
+              : "Coverage start date"}
+          </dt>
           <dd>{formatCoverageDate(request.proposedOn)}</dd>
+          {validUntil && (
+            <>
+              <dt>
+                {request.existingValidUntil
+                  ? "Valid until from Sheets"
+                  : "Valid until"}
+              </dt>
+              <dd>{formatCoverageDate(validUntil)}</dd>
+            </>
+          )}
           <dt>Insurance payment</dt>
           <dd>{formatRecordedPremium(request.recordedPremium)}</dd>
           <dt>Submitted by</dt>
@@ -133,6 +151,13 @@ export function InsuranceRequestReviewDialog({
         {!request.proposedOn && (
           <Alert severity="warning">
             Reject this request and submit a new one with a coverage start date.
+          </Alert>
+        )}
+        {request.existingMembershipNumber && !request.existingValidUntil && (
+          <Alert severity="warning">
+            Check the calculated expiry against the Sheets row before approval.
+            If the dates differ, reject this request and enter the date from
+            Sheets.
           </Alert>
         )}
         {!canApprove && (

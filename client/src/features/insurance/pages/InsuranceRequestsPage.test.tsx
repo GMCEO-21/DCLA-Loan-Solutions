@@ -144,8 +144,16 @@ describe("Insurance request staff workflow", () => {
 
     const date = within(dialog).getByLabelText(/coverage start date/i);
     expect(date).toHaveValue(getManilaBusinessDate());
-    expect(within(dialog).queryByLabelText(/existing membership number/i)).toBeNull();
+    expect(
+      within(dialog).queryByLabelText(/existing membership number/i),
+    ).toBeNull();
     fireEvent.change(date, { target: { value: "2027-05-20" } });
+    expect(within(dialog).getByLabelText("Valid until")).toHaveValue(
+      "2027-11-16",
+    );
+    expect(within(dialog).getByLabelText("Valid until")).toHaveAttribute(
+      "readonly",
+    );
     fireEvent.change(within(dialog).getByLabelText(/insurance payment/i), {
       target: { value: "400.25" },
     });
@@ -168,19 +176,24 @@ describe("Insurance request staff workflow", () => {
     expect(screen.queryByRole("button", { name: /review request/ })).toBeNull();
   });
 
-  it("clears the previous borrower’s number and submits the selected borrower’s Sheets number for review", async () => {
+  it("fills the Sheets expiry from enrollment and shows both dates for review", async () => {
     const existingNumber = "RISE-M-2026-000228";
     const member = { ...borrower, membershipNumber: null, latestTerm: null };
-    const otherMember = { ...member, memberId: "member-2", borrowerName: "Ben Santos" };
+    const otherMember = {
+      ...member,
+      memberId: "member-2",
+      borrowerName: "Ben Santos",
+    };
     const enrollment: InsuranceRequest = {
       ...pending,
       memberId: otherMember.memberId,
       borrowerName: otherMember.borrowerName,
       membershipNumber: null,
       kind: "enrollment",
-      proposedOn: "2026-12-09",
+      proposedOn: "2026-07-23",
       recordedPremium: null,
       existingMembershipNumber: existingNumber,
+      existingValidUntil: "2027-01-19",
       expectedTerm: null,
     };
     let submitted = false;
@@ -195,36 +208,87 @@ describe("Insurance request staff workflow", () => {
     });
 
     renderPage("admin");
-    fireEvent.click(screen.getByRole("button", { name: "New insurance request" }));
+    fireEvent.click(
+      screen.getByRole("button", { name: "New insurance request" }),
+    );
     const dialog = await screen.findByRole("dialog");
-    fireEvent.click(await within(dialog).findByRole("button", { name: /Ada Rivera/ }));
-    fireEvent.change(within(dialog).getByLabelText(/existing membership number/i), {
-      target: { value: "RISE-M-2026-000124" },
-    });
-    fireEvent.click(within(dialog).getByRole("button", { name: "Change borrower" }));
-    fireEvent.click(await within(dialog).findByRole("button", { name: /Ben Santos/ }));
-    const existingNumberInput = within(dialog).getByLabelText(/existing membership number/i);
+    fireEvent.click(
+      await within(dialog).findByRole("button", { name: /Ada Rivera/ }),
+    );
+    fireEvent.change(
+      within(dialog).getByLabelText(/existing membership number/i),
+      {
+        target: { value: "RISE-M-2026-000124" },
+      },
+    );
+    fireEvent.change(
+      within(dialog).getByLabelText(/valid until from sheets/i),
+      {
+        target: { value: "2027-01-18" },
+      },
+    );
+    fireEvent.click(
+      within(dialog).getByRole("button", { name: "Change borrower" }),
+    );
+    fireEvent.click(
+      await within(dialog).findByRole("button", { name: /Ben Santos/ }),
+    );
+    const existingNumberInput = within(dialog).getByLabelText(
+      /existing membership number/i,
+    );
     expect(existingNumberInput).toHaveValue("");
     fireEvent.change(existingNumberInput, {
       target: { value: "  rise-m-2026-000228  " },
     });
-    fireEvent.change(within(dialog).getByLabelText(/coverage start date/i), {
+    const sheetStart = within(dialog).getByLabelText(
+      /enrollment date from sheets/i,
+    );
+    const sheetEnd = within(dialog).getByLabelText(/valid until from sheets/i);
+    const submit = within(dialog).getByRole("button", {
+      name: "Submit request",
+    });
+    expect(sheetStart).toHaveValue("");
+    expect(sheetEnd).toHaveValue("");
+    expect(submit).toBeDisabled();
+    fireEvent.change(sheetStart, { target: { value: "2026-07-22" } });
+    expect(sheetEnd).toHaveValue("2027-01-18");
+    fireEvent.change(sheetStart, {
       target: { value: enrollment.proposedOn },
     });
-    fireEvent.click(within(dialog).getByRole("button", { name: "Submit request" }));
+    expect(sheetEnd).toHaveValue("2027-01-19");
+    expect(submit).toBeEnabled();
+    fireEvent.change(sheetEnd, { target: { value: "2026-07-22" } });
+    expect(submit).toBeDisabled();
+    fireEvent.change(sheetEnd, {
+      target: { value: enrollment.existingValidUntil },
+    });
+    fireEvent.click(submit);
 
-    expect(await screen.findByText("Insurance request submitted for confirmation.")).toBeVisible();
+    expect(
+      await screen.findByText("Insurance request submitted for confirmation."),
+    ).toBeVisible();
     expect(post).toHaveBeenCalledExactlyOnceWith(requestPath, {
       memberId: otherMember.memberId,
       kind: "enrollment",
       proposedOn: enrollment.proposedOn,
       recordedPremium: null,
       existingMembershipNumber: existingNumber,
+      existingValidUntil: "2027-01-19",
     });
-    fireEvent.click(await screen.findByRole("button", { name: /review request for Ben Santos/i }));
-    const review = await screen.findByRole("dialog", { name: "Review insurance request" });
-    expect(within(review).getByText("Membership number from Sheets")).toBeVisible();
+    fireEvent.click(
+      await screen.findByRole("button", {
+        name: /review request for Ben Santos/i,
+      }),
+    );
+    const review = await screen.findByRole("dialog", {
+      name: "Review insurance request",
+    });
+    expect(
+      within(review).getByText("Membership number from Sheets"),
+    ).toBeVisible();
     expect(within(review).getByText(existingNumber)).toBeVisible();
+    expect(within(review).getByText("Jul 23, 2026")).toBeVisible();
+    expect(within(review).getByText("Jan 19, 2027")).toBeVisible();
   });
 
   it("confirms an admin's own request without sending overrides, then shows the proof action", async () => {
@@ -240,7 +304,7 @@ describe("Insurance request staff workflow", () => {
         approvedTerm: {
           id: "term-2",
           enrolledOn: "2027-05-20",
-          validUntil: "2027-11-20",
+          validUntil: "2027-11-16",
           suspendedOn: null,
         },
       };

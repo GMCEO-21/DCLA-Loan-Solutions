@@ -20,6 +20,7 @@ import {
 import RequestErrorAlert from "@components/common/RequestErrorAlert";
 import { getApiErrorMessage } from "@utils/apiError";
 import { getManilaBusinessDate } from "@utils/dateTime";
+import { getValidUntil } from "../coverage";
 import {
   useInsuranceRequestMembers,
   useSubmitInsuranceRequest,
@@ -52,6 +53,8 @@ export function InsuranceRequestSubmitDialog({
   const [proposedOn, setProposedOn] = useState(getManilaBusinessDate);
   const [premium, setPremium] = useState("");
   const [existingMembershipNumber, setExistingMembershipNumber] = useState("");
+  const [sheetEnrollmentDate, setSheetEnrollmentDate] = useState("");
+  const [sheetValidUntil, setSheetValidUntil] = useState("");
 
   const members = useInsuranceRequestMembers(
     { page, limit: PAGE_SIZE, search: searchTerm || undefined },
@@ -61,6 +64,22 @@ export function InsuranceRequestSubmitDialog({
   const latest = borrower?.latestTerm;
   const canEnterMembershipNumber =
     borrower && !latest && !borrower.membershipNumber;
+  const membershipNumber = canEnterMembershipNumber
+    ? existingMembershipNumber.trim().toUpperCase()
+    : "";
+  const useSheetDates = membershipNumber !== "";
+  const coverageStartDate = useSheetDates ? sheetEnrollmentDate : proposedOn;
+  const validUntil = useSheetDates
+    ? sheetValidUntil
+    : getValidUntil(proposedOn);
+  const sheetDatesOutOfOrder =
+    useSheetDates &&
+    Boolean(sheetEnrollmentDate && sheetValidUntil) &&
+    sheetValidUntil < sheetEnrollmentDate;
+  const canSubmit =
+    Boolean(coverageStartDate && validUntil) &&
+    !sheetDatesOutOfOrder &&
+    !submit.isLoading;
   const title = borrower
     ? latest
       ? "Request insurance renewal"
@@ -82,29 +101,40 @@ export function InsuranceRequestSubmitDialog({
     setProposedOn(getManilaBusinessDate());
     setPremium("");
     setExistingMembershipNumber("");
+    setSheetEnrollmentDate("");
+    setSheetValidUntil("");
     submit.reset();
+  };
+
+  const changeCoverageStart = (value: string) => {
+    if (useSheetDates) {
+      setSheetEnrollmentDate(value);
+      setSheetValidUntil(getValidUntil(value));
+    } else {
+      setProposedOn(value);
+    }
   };
 
   const submitRequest = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (!borrower || !proposedOn || submit.isLoading) return;
+    if (!borrower || !canSubmit) return;
 
     const details = {
       memberId: borrower.memberId,
-      proposedOn,
+      proposedOn: coverageStartDate,
       recordedPremium: premium.trim() || null,
     };
-    const membershipNumber = canEnterMembershipNumber
-      ? existingMembershipNumber.trim().toUpperCase()
-      : "";
     submit.mutate(
       latest
         ? { ...details, kind: "renewal", expectedTermId: latest.id }
         : {
             ...details,
             kind: "enrollment",
-            ...(membershipNumber
-              ? { existingMembershipNumber: membershipNumber }
+            ...(useSheetDates
+              ? {
+                  existingMembershipNumber: membershipNumber,
+                  existingValidUntil: sheetValidUntil,
+                }
               : {}),
           },
       { onSuccess: onSubmitted },
@@ -170,13 +200,44 @@ export function InsuranceRequestSubmitDialog({
               autoFocus
               required
               type="date"
-              label="Coverage start date"
-              value={proposedOn}
+              label={
+                useSheetDates
+                  ? "Enrollment date from Sheets"
+                  : "Coverage start date"
+              }
+              value={coverageStartDate}
               disabled={submit.isLoading}
-              onChange={(event) => setProposedOn(event.target.value)}
+              onChange={(event) => changeCoverageStart(event.target.value)}
               InputLabelProps={{ shrink: true }}
               inputProps={{ min: latest?.enrolledOn }}
-              helperText="Enter the intended start date in Manila."
+              helperText={
+                useSheetDates
+                  ? "Copy the Enrollment date for this membership number."
+                  : "Enter the actual enrollment or renewal start date in Manila."
+              }
+            />
+            <TextField
+              required={useSheetDates}
+              type="date"
+              label={useSheetDates ? "Valid until from Sheets" : "Valid until"}
+              value={validUntil}
+              disabled={submit.isLoading}
+              error={sheetDatesOutOfOrder}
+              onChange={
+                useSheetDates
+                  ? (event) => setSheetValidUntil(event.target.value)
+                  : undefined
+              }
+              InputLabelProps={{ shrink: true }}
+              InputProps={{ readOnly: !useSheetDates }}
+              inputProps={{ min: sheetEnrollmentDate || undefined }}
+              helperText={
+                sheetDatesOutOfOrder
+                  ? "Valid until cannot be before the enrollment date."
+                  : useSheetDates
+                    ? "Filled in as 180 days after enrollment. Correct it if the Sheets row shows a different date."
+                    : "Calculated as 180 days after the coverage start date."
+              }
             />
             <TextField
               label="Insurance payment (optional)"
@@ -257,7 +318,7 @@ export function InsuranceRequestSubmitDialog({
             form={FORM_ID}
             type="submit"
             variant="contained"
-            disabled={!proposedOn || submit.isLoading}
+            disabled={!canSubmit}
           >
             {submit.isLoading ? "Submitting…" : "Submit request"}
           </Button>

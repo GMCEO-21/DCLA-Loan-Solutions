@@ -38,6 +38,10 @@ export class SubmitInsuranceRequestDto {
   existingMembershipNumber?: string | null;
 
   @IsOptional()
+  @Matches(/^\d{4}-\d{2}-\d{2}$/)
+  existingValidUntil?: string | null;
+
+  @IsOptional()
   @IsString()
   recordedPremium?: string | null;
 }

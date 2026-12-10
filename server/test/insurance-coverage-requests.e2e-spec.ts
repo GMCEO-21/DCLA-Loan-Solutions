@@ -24,6 +24,7 @@ import { CreateInsuranceCoverage1796400000000 } from '../src/migrations/17964000
 import { CreateInsuranceCoverageRequests1796486400000 } from '../src/migrations/1796486400000-CreateInsuranceCoverageRequests';
 import { CreateInsuranceMembershipNumberSequence1796486400001 } from '../src/migrations/1796486400001-CreateInsuranceMembershipNumberSequence';
 import { CreateRiseMembershipNumberCounters1796745600000 } from '../src/migrations/1796745600000-CreateRiseMembershipNumberCounters';
+import { AddInsuranceRequestExistingValidUntil1796922000000 } from '../src/migrations/1796922000000-AddInsuranceRequestExistingValidUntil';
 import { CollectionBatch } from '../src/repayments/entities/collection-batch.entity';
 import { LoanRepaymentAllocation } from '../src/repayments/entities/loan-repayment-allocation.entity';
 import { LoanRepaymentSchedule } from '../src/repayments/entities/loan-repayment-schedule.entity';
@@ -188,6 +189,9 @@ describeWithPostgres(
       await new CreateRiseMembershipNumberCounters1796745600000().up(
         queryRunner,
       );
+      await new AddInsuranceRequestExistingValidUntil1796922000000().up(
+        queryRunner,
+      );
       expect(await counters().find({ order: { series: 'ASC' } })).toEqual([
         { series: '2026', lastIssued: 228 },
         { series: 'dated', lastIssued: 250 },
@@ -323,7 +327,7 @@ describeWithPostgres(
         {
           id: approved.approvedTermId,
           enrolledOn: '2026-12-04',
-          validUntil: '2027-06-04',
+          validUntil: '2027-06-02',
           recordedPremium: '400.25',
           suspendedOn: null,
         },
@@ -535,14 +539,14 @@ describeWithPostgres(
         {
           id: approved.approvedTermId,
           enrolledOn: '2027-05-20',
-          validUntil: '2027-11-20',
+          validUntil: '2027-11-16',
           recordedPremium: '450.50',
           suspendedOn: null,
         },
         {
           id: previous.id,
           enrolledOn: '2026-12-04',
-          validUntil: '2027-06-04',
+          validUntil: '2027-06-02',
           recordedPremium: '400.25',
           suspendedOn: '2027-05-20',
         },
@@ -862,7 +866,7 @@ describeWithPostgres(
         ).toMatchObject({ status: 'approved', decidedById: adminId });
         expect(await terms().findOneByOrFail({ memberId })).toMatchObject({
           enrolledOn: '2026-12-04',
-          validUntil: '2027-06-04',
+          validUntil: '2027-06-02',
         });
       });
 
@@ -892,7 +896,7 @@ describeWithPostgres(
                 latestTerm: {
                   id: term.id,
                   enrolledOn: '2026-12-04',
-                  validUntil: '2027-06-04',
+                  validUntil: '2027-06-02',
                   suspendedOn: null,
                 },
               },
@@ -904,13 +908,21 @@ describeWithPostgres(
           });
       });
 
-      it('uses the existing assigned number after review and preserves it on renewal', async () => {
+      it('preserves both Sheets dates through approval and uses 180 days on renewal', async () => {
         const existingMembershipNumber = 'RISE-M-2026-000228';
+        const proposedOn = '2026-07-23';
+        const existingValidUntil = '2027-01-20';
         const submitted = await post(requestPath, submittedById)
-          .send({ ...requestBody(), existingMembershipNumber })
+          .send({
+            ...requestBody(),
+            proposedOn,
+            existingMembershipNumber,
+            existingValidUntil,
+          })
           .expect(201);
         expect(submitted.body).toMatchObject({
           existingMembershipNumber,
+          existingValidUntil,
           membershipNumber: null,
           status: 'pending',
         });
@@ -918,7 +930,15 @@ describeWithPostgres(
 
         const queue = await get(requestPath, decidedById).expect(200);
         expect(queue.body).toMatchObject({
-          items: [{ id, existingMembershipNumber, membershipNumber: null }],
+          items: [
+            {
+              id,
+              proposedOn,
+              existingMembershipNumber,
+              existingValidUntil,
+              membershipNumber: null,
+            },
+          ],
         });
         const approved = await post(`${requestPath}/${id}/approve`, decidedById)
           .send({})
@@ -927,6 +947,10 @@ describeWithPostgres(
           existingMembershipNumber,
           membershipNumber: existingMembershipNumber,
           status: 'approved',
+          approvedTerm: {
+            enrolledOn: proposedOn,
+            validUntil: existingValidUntil,
+          },
         });
         const renewal = await submitRenewal(
           (approved.body as { approvedTerm: { id: string } }).approvedTerm.id,
@@ -939,14 +963,48 @@ describeWithPostgres(
           .expect(200);
         expect(renewed.body).toMatchObject({
           existingMembershipNumber: null,
+          existingValidUntil: null,
           membershipNumber: existingMembershipNumber,
           status: 'approved',
+          approvedTerm: {
+            enrolledOn: '2027-05-20',
+            validUntil: '2027-11-16',
+          },
         });
         expect(
           await counters().findOneByOrFail({ series: '2026' }),
         ).toMatchObject({
           lastIssued: 228,
         });
+      });
+
+      it('rejects invalid Sheets dates and expiry overrides on ordinary enrollments and renewals', async () => {
+        const existingValidUntil = '2027-01-19';
+        const existingMembershipNumber = 'RISE-M-2026-000228';
+        await post(requestPath, submittedById)
+          .send({ ...requestBody(), existingValidUntil })
+          .expect(400);
+
+        for (const invalidExpiry of ['2027-02-30', '2026-12-03']) {
+          await post(requestPath, submittedById)
+            .send({
+              ...requestBody(),
+              existingMembershipNumber,
+              existingValidUntil: invalidExpiry,
+            })
+            .expect(400);
+        }
+
+        const previous = await recordExistingEnrollment();
+        await post(requestPath, submittedById)
+          .send({
+            ...requestBody(),
+            kind: 'renewal',
+            expectedTermId: previous.id,
+            existingValidUntil,
+          })
+          .expect(400);
+        expect(await requests().existsBy({ memberId })).toBe(false);
       });
 
       it('rejects an out-of-range existing number and an existing number on renewal', async () => {

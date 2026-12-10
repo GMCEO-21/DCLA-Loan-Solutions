@@ -42,6 +42,14 @@ export type InsuranceRequestStatus = 'pending' | 'approved' | 'rejected';
 )
 @Check('CHK_insurance_request_number', `btrim("membershipNumber") <> ''`)
 @Check(
+  'CHK_insurance_request_existing_valid_until',
+  `"existingValidUntil" IS NULL OR (
+    "kind" = 'enrollment' AND "membershipNumber" IS NOT NULL
+    AND "proposedOn" IS NOT NULL
+    AND "existingValidUntil" BETWEEN "proposedOn" AND DATE '9999-12-31'
+  )`,
+)
+@Check(
   'CHK_insurance_request_premium',
   `"recordedPremium" >= 0 AND "recordedPremium" <> 'NaN'::numeric`,
 )
@@ -72,6 +80,9 @@ export class InsuranceCoverageRequest {
 
   @Column('text', { nullable: true })
   membershipNumber: string | null;
+
+  @Column('date', { nullable: true })
+  existingValidUntil: string | null;
 
   @Column('numeric', { precision: 12, scale: 2, nullable: true })
   recordedPremium: string | null;
