@@ -1,4 +1,11 @@
-import { IsIn, IsOptional, IsString, IsUUID, Matches } from 'class-validator';
+import {
+  IsIn,
+  IsOptional,
+  IsString,
+  IsUUID,
+  Matches,
+  MaxLength,
+} from 'class-validator';
 import type {
   InsuranceRequestKind,
   InsuranceRequestStatus,
@@ -18,6 +25,11 @@ export class SubmitInsuranceRequestDto {
   @IsOptional()
   @IsUUID()
   expectedTermId?: string | null;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(64)
+  existingMembershipNumber?: string | null;
 
   @IsOptional()
   @IsString()

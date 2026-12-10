@@ -33,6 +33,7 @@ type RequestSummary = BorrowerSummary & {
   kind: InsuranceRequestKind;
   status: InsuranceRequestStatus;
   proposedOn: string | null;
+  existingMembershipNumber: string | null;
   recordedPremium: string | null;
   createdAt: Date;
   submittedById: string;
@@ -195,6 +196,7 @@ export class InsuranceRequestsQueryService {
       .addSelect('request.kind', 'kind')
       .addSelect('request.status', 'status')
       .addSelect('(request.proposedOn)::text', 'proposedOn')
+      .addSelect('request.membershipNumber', 'existingMembershipNumber')
       .addSelect('request.recordedPremium', 'recordedPremium')
       .addSelect('request.createdAt', 'createdAt')
       .addSelect('request.submittedById', 'submittedById')

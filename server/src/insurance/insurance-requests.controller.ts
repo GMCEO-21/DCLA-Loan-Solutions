@@ -47,6 +47,7 @@ export class InsuranceRequestsController {
       kind: body.kind,
       proposedOn: body.proposedOn,
       expectedTermId: body.expectedTermId,
+      existingMembershipNumber: body.existingMembershipNumber,
       recordedPremium: body.recordedPremium,
       submittedById: actor.userId,
     });

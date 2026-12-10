@@ -85,6 +85,7 @@ export type InsuranceRequest = InsuranceRequestBorrower & {
   kind: InsuranceRequestKind;
   status: InsuranceRequestStatus;
   proposedOn: string | null;
+  existingMembershipNumber?: string | null;
   recordedPremium: string | null;
   createdAt: string;
   submittedById: string;
@@ -101,6 +102,14 @@ export type SubmitInsuranceRequestInput = {
   proposedOn: string;
   recordedPremium?: string | null;
 } & (
-  | { kind: "enrollment"; expectedTermId?: never }
-  | { kind: "renewal"; expectedTermId: string }
+  | {
+      kind: "enrollment";
+      expectedTermId?: never;
+      existingMembershipNumber?: string;
+    }
+  | {
+      kind: "renewal";
+      expectedTermId: string;
+      existingMembershipNumber?: never;
+    }
 );
