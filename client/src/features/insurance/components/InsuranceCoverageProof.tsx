@@ -1,5 +1,22 @@
-import { useState } from "react";
-import { Alert, Button } from "@mui/material";
+import { Fragment, useEffect, useId, useState } from "react";
+import {
+  Alert,
+  Box,
+  Button,
+  Dialog,
+  DialogActions,
+  DialogContent,
+  Typography,
+} from "@mui/material";
+import OpenInNewIcon from "@mui/icons-material/OpenInNew";
+import {
+  DCLA_DOCUMENT_LOGO,
+  DCLA_DOCUMENT_WATERMARK,
+  DCLA_DOCUMENT_WATERMARK_OPACITY,
+  DCLA_INSURANCE_ISSUER,
+  DCLA_INSURANCE_PROGRAM_NAME,
+} from "@components/export/dclaDocumentBrand";
+import { formatCoverageDate } from "./insuranceRequestDisplay";
 
 type InsuranceCoverageProofProps = {
   borrowerName: string;
@@ -11,95 +28,213 @@ type InsuranceCoverageProofProps = {
   };
 };
 
-const proofStyles = `
-  * { box-sizing: border-box; }
-  body { margin: 0; color: #000; background: #fff; font: 11pt/1.4 Arial, sans-serif; }
-  main { max-width: 118mm; margin: 24px auto; padding: 0 12px; }
-  article { border: 1px solid #000; padding: 12px 16px; break-inside: avoid; }
-  h1 { font-size: 14pt; margin: 0 0 12px; }
-  p { margin: 0 0 4px; }
-  dl { display: grid; grid-template-columns: 10em minmax(0, 1fr); gap: 4px 8px; margin: 0; }
-  dt { font-weight: bold; }
-  dd { margin: 0; overflow-wrap: anywhere; }
-  button { margin-bottom: 12px; padding: 6px 12px; font: inherit; color: inherit; background: #fff; border: 1px solid #000; cursor: pointer; }
-  @page { margin: 12mm; }
-  @media print {
-    main { margin: 0; padding: 0; }
-    button { display: none; }
-  }
-`;
+type ProofFields = ReadonlyArray<readonly [string, string]>;
+type PrintableProof = "loading" | "error" | { url: string };
 
-function writeProof(
-  proofWindow: Window,
-  { borrowerName, membershipNumber, term }: InsuranceCoverageProofProps,
-) {
-  const document = proofWindow.document;
-  document.title = "Insurance coverage proof";
-  document.documentElement.lang = "en";
-  const style = document.createElement("style");
-  style.textContent = proofStyles;
-  document.head.append(style);
-
-  const title = document.createElement("h1");
-  title.textContent = "Insurance coverage proof";
-  const issuer = document.createElement("p");
-  issuer.textContent = "DCLA Loan Solutions";
-  const details = document.createElement("dl");
-  const fields = [
+function getProofFields({
+  borrowerName,
+  membershipNumber,
+  term,
+}: InsuranceCoverageProofProps): ProofFields {
+  const fields: [string, string][] = [
     ["Borrower", borrowerName],
     ["Membership number", membershipNumber],
-    ["Enrollment date", term.enrolledOn],
-    ["Valid until", term.validUntil],
+    ["Enrollment date", formatCoverageDate(term.enrolledOn)],
+    ["Valid until", formatCoverageDate(term.validUntil)],
   ];
-  if (term.suspendedOn) fields.push(["Suspension date", term.suspendedOn]);
-  for (const [label, value] of fields) {
-    const name = document.createElement("dt");
-    name.textContent = label;
-    const entry = document.createElement("dd");
-    entry.textContent = value;
-    details.append(name, entry);
+  if (term.suspendedOn) {
+    fields.push(["Suspension date", formatCoverageDate(term.suspendedOn)]);
   }
-  const proof = document.createElement("article");
-  proof.append(issuer, title, details);
-
-  const print = document.createElement("button");
-  print.type = "button";
-  print.textContent = "Print or save PDF";
-  print.addEventListener("click", () => proofWindow.print());
-  const main = document.createElement("main");
-  main.append(print, proof);
-  document.body.replaceChildren(main);
+  return fields;
 }
 
-export function InsuranceCoverageProofButton(
-  props: InsuranceCoverageProofProps,
-) {
-  const [error, setError] = useState(false);
+function InsuranceCoverageProofDialog({
+  fields,
+  onClose,
+}: {
+  fields: ProofFields;
+  onClose: () => void;
+}) {
+  const titleId = useId();
+  const [printable, setPrintable] = useState<PrintableProof>("loading");
+  const [attempt, setAttempt] = useState(0);
 
-  const openProof = () => {
-    const proofWindow = window.open("", "_blank");
-    if (!proofWindow) {
-      setError(true);
-      return;
-    }
-    proofWindow.opener = null;
-    writeProof(proofWindow, props);
-    setError(false);
-  };
+  useEffect(() => {
+    let open = true;
+    let url: string | undefined;
+
+    import("./insuranceCoverageProofPdf")
+      .then(({ generateInsuranceCoverageProofPdf }) =>
+        generateInsuranceCoverageProofPdf(fields),
+      )
+      .then((blob) => {
+        if (open) {
+          url = URL.createObjectURL(blob);
+          setPrintable({ url });
+        }
+      })
+      .catch(() => {
+        if (open) setPrintable("error");
+      });
+
+    return () => {
+      open = false;
+      if (url) URL.revokeObjectURL(url);
+    };
+  }, [attempt, fields]);
+
+  return (
+    <Dialog open onClose={onClose} maxWidth="sm" fullWidth aria-labelledby={titleId}>
+      <DialogContent sx={{ p: { xs: 2, sm: 3 }, bgcolor: "action.hover" }}>
+        <Box
+          component="article"
+          sx={{
+            position: "relative",
+            overflow: "hidden",
+            bgcolor: "#fff",
+            color: "#0f172a",
+            border: "1px solid #cbd5e1",
+            borderRadius: 2,
+            px: { xs: 2, sm: 3 },
+            py: { xs: 2.5, sm: 3 },
+          }}
+        >
+          <Typography
+            aria-hidden="true"
+            sx={{
+              position: "absolute",
+              top: "54%",
+              left: "50%",
+              transform: "translate(-50%, -50%) rotate(45deg)",
+              width: "max-content",
+              fontSize: "clamp(3rem, 18vw, 6.25rem)",
+              fontWeight: 800,
+              lineHeight: 1,
+              whiteSpace: "nowrap",
+              opacity: DCLA_DOCUMENT_WATERMARK_OPACITY,
+              pointerEvents: "none",
+              userSelect: "none",
+            }}
+          >
+            {DCLA_DOCUMENT_WATERMARK}
+          </Typography>
+          <Box
+            component="header"
+            sx={{
+              position: "relative",
+              display: "flex",
+              alignItems: "center",
+              gap: { xs: 1.25, sm: 2 },
+              mb: 2.5,
+            }}
+          >
+            <Box
+              component="img"
+              src={DCLA_DOCUMENT_LOGO}
+              alt="DCLA logo"
+              width={84}
+              height={63}
+              sx={{ width: { xs: 64, sm: 84 }, height: "auto", flexShrink: 0 }}
+            />
+            <Box sx={{ minWidth: 0 }}>
+              <Typography
+                component="p"
+                variant="overline"
+                sx={{ display: "block", fontWeight: 700, letterSpacing: "0.11em" }}
+              >
+                {DCLA_INSURANCE_ISSUER}
+              </Typography>
+              <Typography component="p" variant="body2" sx={{ color: "#475569", mb: 0.5 }}>
+                {DCLA_INSURANCE_PROGRAM_NAME}
+              </Typography>
+              <Typography
+                component="h2"
+                id={titleId}
+                variant="h5"
+                sx={{ fontWeight: 700, fontSize: { xs: "1.125rem", sm: "1.5rem" } }}
+              >
+                Insurance coverage proof
+              </Typography>
+            </Box>
+          </Box>
+          <Box
+            component="dl"
+            sx={{
+              position: "relative",
+              display: "grid",
+              gridTemplateColumns: { xs: "minmax(0, 45%) minmax(0, 1fr)", sm: "10.5rem minmax(0, 1fr)" },
+              borderTop: "1px solid #cbd5e1",
+              m: 0,
+              "& dt, & dd": { m: 0, py: 1, borderBottom: "1px solid #cbd5e1" },
+              "& dt": { fontWeight: 600, pr: 1.5 },
+              "& dd": { overflowWrap: "anywhere" },
+            }}
+          >
+            {fields.map(([label, value]) => (
+              <Fragment key={label}>
+                <Typography component="dt" variant="body2">{label}</Typography>
+                <Typography component="dd" variant="body2">{value}</Typography>
+              </Fragment>
+            ))}
+          </Box>
+        </Box>
+        {printable === "error" && (
+          <Alert
+            severity="error"
+            sx={{ mt: 2 }}
+            action={
+              <Button
+                color="inherit"
+                onClick={() => {
+                  setPrintable("loading");
+                  setAttempt((value) => value + 1);
+                }}
+              >
+                Retry PDF
+              </Button>
+            }
+          >
+            The printable PDF could not be prepared.
+          </Alert>
+        )}
+      </DialogContent>
+      <DialogActions sx={{ px: { xs: 2, sm: 3 }, py: 1.5 }}>
+        <Button autoFocus onClick={onClose}>Close</Button>
+        {typeof printable === "object" ? (
+          <Button
+            variant="contained"
+            href={printable.url}
+            target="_blank"
+            rel="noopener noreferrer"
+            aria-label="Print or save PDF (opens in a new tab)"
+            endIcon={<OpenInNewIcon fontSize="small" />}
+          >
+            Print or save PDF
+          </Button>
+        ) : (
+          <Button variant="contained" disabled>
+            {printable === "loading" ? "Preparing PDF…" : "Print or save PDF"}
+          </Button>
+        )}
+      </DialogActions>
+    </Dialog>
+  );
+}
+
+export function InsuranceCoverageProofButton(props: InsuranceCoverageProofProps) {
+  const [fields, setFields] = useState<ProofFields | null>(null);
 
   return (
     <>
       <Button
         size="small"
-        aria-label={`View proof for ${props.borrowerName}, ${props.term.enrolledOn} (opens in a new tab)`}
-        onClick={openProof}
+        aria-label={`View proof for ${props.borrowerName}, ${props.term.enrolledOn}`}
+        onClick={() => setFields(getProofFields(props))}
       >
         View proof
       </Button>
-      {error && (
-        <Alert severity="warning">
-          Allow pop-ups for this site and try opening the coverage proof again.
-        </Alert>
+      {fields && (
+        <InsuranceCoverageProofDialog fields={fields} onClose={() => setFields(null)} />
       )}
     </>
   );

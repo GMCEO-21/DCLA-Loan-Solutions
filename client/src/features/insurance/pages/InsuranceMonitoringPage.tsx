@@ -339,7 +339,7 @@ export default function InsuranceMonitoringPage() {
           )}
           {selectedRecord && history && history.items.length > 0 && (
             <TableContainer>
-              <Table size="small" aria-label="Insurance coverage terms">
+              <Table size="small" aria-label="Insurance coverage terms" sx={{ minWidth: 620 }}>
                 <TableHead>
                   <TableRow>
                     <TableCell align="right">
