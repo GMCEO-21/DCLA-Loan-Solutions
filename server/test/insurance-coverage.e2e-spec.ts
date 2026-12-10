@@ -362,6 +362,42 @@ describeWithPostgres('Insurance coverage against isolated PostgreSQL', () => {
     });
   });
 
+  it('applies the selected sort before pagination and puts missing coverage dates last', async () => {
+    await get(listPath)
+      .query({ sortBy: 'borrower', sortDirection: 'desc', page: 2, limit: 1 })
+      .expect(200, {
+        items: [unassignedRow],
+        total: 3,
+        page: 2,
+        limit: 1,
+        totalPages: 3,
+        asOf,
+      });
+    await get(listPath)
+      .query({ sortBy: 'membershipNumber', sortDirection: 'desc', limit: 1 })
+      .expect(200, {
+        items: [otherRow],
+        total: 3,
+        page: 1,
+        limit: 1,
+        totalPages: 3,
+        asOf,
+      });
+    for (const sortBy of ['enrolledOn', 'validUntil']) {
+      await get(listPath)
+        .query({ sortBy, sortDirection: 'desc', limit: 1 })
+        .expect(200, {
+          items: [memberRow],
+          total: 3,
+          page: 1,
+          limit: 1,
+          totalPages: 3,
+          asOf,
+        });
+    }
+    await get(listPath).query({ sortBy: 'status' }).expect(400);
+  });
+
   it('filters by borrower or membership number and center, with literal search characters', async () => {
     const responsePage = {
       page: 1,

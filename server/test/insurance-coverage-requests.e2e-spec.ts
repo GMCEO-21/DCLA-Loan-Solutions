@@ -775,6 +775,25 @@ describeWithPostgres(
         expect(items.map(({ id }) => id)).toEqual(
           expect.arrayContaining([own.id, other.id]),
         );
+        await requests().update(
+          { id: own.id },
+          { createdAt: new Date('2000-01-01T00:00:00Z') },
+        );
+        await get(requestPath, decidedById)
+          .query({
+            sortBy: 'createdAt',
+            sortDirection: 'asc',
+            page: 2,
+            limit: 1,
+          })
+          .expect(200)
+          .expect(({ body }) => {
+            expect(body).toMatchObject({
+              items: [{ id: other.id }],
+              total: 2,
+              page: 2,
+            });
+          });
         await post(`${requestPath}/${own.id}/approve`, otherCashierId)
           .send({})
           .expect(403);

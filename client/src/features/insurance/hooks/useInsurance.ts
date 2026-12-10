@@ -8,6 +8,7 @@ import {
 import { useAuthStore } from "@features/auth/authStore";
 import { InsuranceAPI, insuranceKeys } from "../api";
 import type {
+  InsuranceBorrowerQuery,
   InsuranceMembershipFilters,
   InsuranceMembershipQuery,
   InsurancePageQuery,
@@ -62,7 +63,7 @@ export function useInsuranceRequests(
 }
 
 export function useInsuranceRequestMembers(
-  query: InsuranceMembershipQuery = {},
+  query: InsuranceBorrowerQuery = {},
   enabled = true,
 ) {
   const viewer = useAuthStore((state) => state.user);

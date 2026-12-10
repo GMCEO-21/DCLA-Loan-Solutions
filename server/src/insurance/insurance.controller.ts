@@ -9,7 +9,7 @@ import {
 import { ROLE } from '../auth/roles.constants';
 import { Roles } from '../auth/roles.decorator';
 import {
-  FindInsuranceQueryDto,
+  FindInsuranceMonitoringQueryDto,
   InsurancePageQueryDto,
   InsurancePremiumSummaryQueryDto,
 } from './dto/find-insurance-query.dto';
@@ -21,7 +21,7 @@ export class InsuranceController {
   constructor(private readonly insuranceService: InsuranceService) {}
 
   @Get()
-  findAll(@Query() query: FindInsuranceQueryDto) {
+  findAll(@Query() query: FindInsuranceMonitoringQueryDto) {
     return this.insuranceService.findAll(query);
   }
 

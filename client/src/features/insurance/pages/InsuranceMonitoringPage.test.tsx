@@ -103,6 +103,9 @@ describe("Insurance monitoring API integration", () => {
     expect(within(firstRow).getByText(/400\.25/)).toBeInTheDocument();
     expect(within(firstRow).getByText("Expiring soon")).toBeInTheDocument();
     expect(await screen.findByText(/8,970\.25/)).toBeInTheDocument();
+    expect(
+      screen.getByRole("columnheader", { name: "Borrower" }),
+    ).toHaveAttribute("aria-sort", "ascending");
 
     fireEvent.click(screen.getByRole("button", { name: /next page/i }));
     const secondRow = await screen.findByRole("row", { name: /Ben Santos/i });
@@ -110,6 +113,40 @@ describe("Insurance monitoring API integration", () => {
       within(secondRow).getByText("No coverage recorded"),
     ).toBeInTheDocument();
     expect(screen.getByText(/8,970\.25/)).toBeInTheDocument();
+    expect(screen.getByText("11–11 of 11")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Valid until" }));
+    await screen.findByRole("row", { name: /Ada Rivera/i });
+    expect(get).toHaveBeenCalledWith(
+      "/insurance",
+      expect.objectContaining({
+        params: expect.objectContaining({
+          page: 1,
+          sortBy: "validUntil",
+          sortDirection: "asc",
+        }),
+      }),
+    );
+    expect(
+      screen.getByRole("columnheader", { name: "Valid until" }),
+    ).toHaveAttribute("aria-sort", "ascending");
+
+    fireEvent.mouseDown(
+      screen.getByRole("combobox", { name: "Rows per page" }),
+    );
+    fireEvent.click(await screen.findByRole("option", { name: "25" }));
+    await waitFor(() =>
+      expect(get).toHaveBeenCalledWith(
+        "/insurance",
+        expect.objectContaining({
+          params: expect.objectContaining({
+            page: 1,
+            limit: 25,
+            sortBy: "validUntil",
+          }),
+        }),
+      ),
+    );
 
     fireEvent.change(screen.getByRole("textbox", { name: /search/i }), {
       target: { value: "  INS-0104 " },

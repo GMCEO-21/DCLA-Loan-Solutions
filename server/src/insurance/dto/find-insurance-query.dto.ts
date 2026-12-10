@@ -1,6 +1,7 @@
 import { Type } from 'class-transformer';
 import { PickType } from '@nestjs/mapped-types';
 import {
+  IsIn,
   IsInt,
   IsOptional,
   IsString,
@@ -11,6 +12,16 @@ import {
 } from 'class-validator';
 
 const MAX_PAGE_LIMIT = 100;
+export const MONITORING_SORT_FIELDS = [
+  'borrower',
+  'center',
+  'membershipNumber',
+  'enrolledOn',
+  'validUntil',
+] as const;
+
+export const INSURANCE_SORT_DIRECTIONS = ['asc', 'desc'] as const;
+export type InsuranceSortDirection = (typeof INSURANCE_SORT_DIRECTIONS)[number];
 
 export class InsurancePageQueryDto {
   @Type(() => Number)
@@ -39,6 +50,16 @@ export class FindInsuranceQueryDto extends InsurancePageQueryDto {
   @IsUUID()
   @IsOptional()
   centerId?: string;
+}
+
+export class FindInsuranceMonitoringQueryDto extends FindInsuranceQueryDto {
+  @IsOptional()
+  @IsIn(MONITORING_SORT_FIELDS)
+  sortBy?: (typeof MONITORING_SORT_FIELDS)[number];
+
+  @IsOptional()
+  @IsIn(INSURANCE_SORT_DIRECTIONS)
+  sortDirection?: InsuranceSortDirection;
 }
 
 export class InsurancePremiumSummaryQueryDto extends PickType(

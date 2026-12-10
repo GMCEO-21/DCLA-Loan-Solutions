@@ -86,6 +86,31 @@ describe("Insurance request staff workflow", () => {
     post.mockReset();
   });
 
+  it("indicates the newest-first default and reverses the request sort", async () => {
+    get.mockResolvedValue(page([pending]));
+    renderPage("admin");
+
+    const row = await screen.findByRole("row", { name: /Ada Rivera/ });
+    expect(within(row).getByText("Pending confirmation")).toBeVisible();
+    const submitted = screen.getByRole("columnheader", { name: "Submitted" });
+    expect(submitted).toHaveAttribute("aria-sort", "descending");
+
+    fireEvent.click(within(submitted).getByRole("button"));
+    expect(submitted).toHaveAttribute("aria-sort", "ascending");
+    await waitFor(() =>
+      expect(get).toHaveBeenCalledWith(
+        requestPath,
+        expect.objectContaining({
+          params: expect.objectContaining({
+            sortBy: "createdAt",
+            sortDirection: "asc",
+            page: 1,
+          }),
+        }),
+      ),
+    );
+  });
+
   it("submits a renewal with the selected term, date and insurance payment as a cashier", async () => {
     let submitted = false;
     get.mockImplementation(async (url, config) => {

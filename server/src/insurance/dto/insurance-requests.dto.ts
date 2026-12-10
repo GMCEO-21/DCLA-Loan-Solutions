@@ -10,7 +10,13 @@ import type {
   InsuranceRequestKind,
   InsuranceRequestStatus,
 } from '../entities/insurance-coverage-request.entity';
-import { InsurancePageQueryDto } from './find-insurance-query.dto';
+import {
+  INSURANCE_SORT_DIRECTIONS,
+  InsurancePageQueryDto,
+  type InsuranceSortDirection,
+} from './find-insurance-query.dto';
+
+const REQUEST_SORT_FIELDS = ['borrower', 'proposedOn', 'createdAt'] as const;
 
 export class SubmitInsuranceRequestDto {
   @IsUUID()
@@ -40,6 +46,14 @@ export class FindInsuranceRequestsQueryDto extends InsurancePageQueryDto {
   @IsOptional()
   @IsIn(['pending', 'approved', 'rejected'])
   status?: InsuranceRequestStatus;
+
+  @IsOptional()
+  @IsIn(REQUEST_SORT_FIELDS)
+  sortBy?: (typeof REQUEST_SORT_FIELDS)[number];
+
+  @IsOptional()
+  @IsIn(INSURANCE_SORT_DIRECTIONS)
+  sortDirection?: InsuranceSortDirection;
 }
 
 // The global whitelist rejects client inputs for a decision.
