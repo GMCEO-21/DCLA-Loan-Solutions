@@ -14,14 +14,22 @@ import {
   type InsuranceRequestKind,
 } from './entities/insurance-coverage-request.entity';
 import { InsuranceCoverageTerm } from './entities/insurance-coverage-term.entity';
+import {
+  InsuranceMembershipNumberCounter,
+  type InsuranceMembershipNumberSeries,
+} from './entities/insurance-membership-number-counter.entity';
 import { InsuranceMembership } from './entities/insurance-membership.entity';
 import { InsuranceCoverageWriter } from './insurance-coverage-writer.service';
 import {
+  normalizeInsuranceMembershipNumber,
   normalizeInsuranceRecordedPremium,
   resolveInsuranceValidUntil,
 } from './insurance-write-input';
 
-const MEMBERSHIP_NUMBER_SEQUENCE = 'insurance_membership_number_seq';
+const LAST_2026_NUMBER = 250;
+const MAX_COUNTER_VALUE = 2_147_483_647;
+const FIRST_RISE_ENROLLMENT_DATE = '2026-01-01';
+const FIRST_DATED_ENROLLMENT_DATE = '2027-01-01';
 
 interface SubmitInsuranceRequestInput {
   memberId: string;
@@ -30,6 +38,7 @@ interface SubmitInsuranceRequestInput {
   proposedOn: string;
   recordedPremium?: string | null;
   expectedTermId?: string | null;
+  existingMembershipNumber?: string | null;
 }
 
 interface DecideInsuranceRequestInput {
@@ -47,6 +56,19 @@ function validateId(id: string, field: string): void {
   }
 }
 
+function normalizeExistingRiseNumber(value?: string | null): string | null {
+  const number = normalizeInsuranceMembershipNumber(value)?.toUpperCase();
+  if (number === undefined) return null;
+
+  const suffix = /^RISE-M-2026-(\d{6})$/.exec(number)?.[1];
+  if (!suffix || Number(suffix) < 1 || Number(suffix) > LAST_2026_NUMBER) {
+    throw new BadRequestException(
+      'Enter an existing RISE membership number from RISE-M-2026-000001 through RISE-M-2026-000250.',
+    );
+  }
+  return number;
+}
+
 @Injectable()
 export class InsuranceCoverageRequestsService {
   constructor(
@@ -61,11 +83,15 @@ export class InsuranceCoverageRequestsService {
     proposedOn,
     recordedPremium,
     expectedTermId = null,
+    existingMembershipNumber,
   }: SubmitInsuranceRequestInput): Promise<InsuranceCoverageRequest> {
     validateId(memberId, 'memberId');
     validateId(submittedById, 'submittedById');
     resolveInsuranceValidUntil(proposedOn, 'proposedOn');
     const premium = normalizeInsuranceRecordedPremium(recordedPremium);
+    const existingNumber = normalizeExistingRiseNumber(
+      existingMembershipNumber,
+    );
     if (kind === 'enrollment') {
       if (expectedTermId !== null) {
         throw new BadRequestException(
@@ -73,6 +99,11 @@ export class InsuranceCoverageRequestsService {
         );
       }
     } else if (kind === 'renewal') {
+      if (existingNumber !== null) {
+        throw new BadRequestException(
+          'A renewal keeps its current membership number',
+        );
+      }
       if (expectedTermId === null) {
         throw new BadRequestException('Renewal requires a prior coverage term');
       }
@@ -89,6 +120,14 @@ export class InsuranceCoverageRequestsService {
         lock: { mode: 'for_key_share' },
       });
       if (!member) throw new NotFoundException('Member not found');
+      if (existingNumber) {
+        await this.lockMembershipCounter(manager, '2026');
+        if (await this.is2026NumberClaimed(manager, existingNumber)) {
+          throw new ConflictException(
+            'This insurance membership number is already assigned or pending approval',
+          );
+        }
+      }
       if (
         expectedTermId !== null &&
         !(await manager.exists(InsuranceCoverageTerm, {
@@ -106,7 +145,7 @@ export class InsuranceCoverageRequestsService {
         kind,
         status: 'pending',
         proposedOn,
-        membershipNumber: null,
+        membershipNumber: existingNumber,
         recordedPremium: premium,
         expectedTermId,
         decidedById: null,
@@ -144,6 +183,8 @@ export class InsuranceCoverageRequestsService {
         const membershipNumber = await this.membershipNumberForEnrollment(
           manager,
           memberId,
+          proposedOn,
+          normalizeExistingRiseNumber(request.membershipNumber),
         );
         term = await this.writer.recordEnrollment(
           {
@@ -187,6 +228,8 @@ export class InsuranceCoverageRequestsService {
   private async membershipNumberForEnrollment(
     manager: EntityManager,
     memberId: string,
+    enrolledOn: string,
+    existingNumber: string | null,
   ): Promise<string> {
     const member = await manager.findOne(Member, {
       where: { id: memberId },
@@ -198,27 +241,89 @@ export class InsuranceCoverageRequestsService {
     const membership = await manager.findOneBy(InsuranceMembership, {
       memberId,
     });
-    if (membership) return membership.membershipNumber;
-
-    const schema = manager.connection.getMetadata(InsuranceMembership).schema;
-    for (;;) {
-      const [{ suffix }] = await manager.query<{ suffix: string }[]>(
-        `
-          SELECT nextval(
-            format('%I.%I', COALESCE($1::text, current_schema()), $2::text)::regclass
-          )::text AS suffix
-        `,
-        [schema ?? null, MEMBERSHIP_NUMBER_SEQUENCE],
-      );
-      const membershipNumber = `DCLA-INS-${suffix}`;
+    if (membership) {
       if (
-        !(await manager.exists(InsuranceMembership, {
-          where: { membershipNumber },
-        }))
+        existingNumber !== null &&
+        existingNumber !== membership.membershipNumber
       ) {
-        return membershipNumber;
+        throw new ConflictException(
+          'This member already has a different insurance membership number',
+        );
       }
+      return membership.membershipNumber;
     }
+
+    if (existingNumber) {
+      // Imported IDs can also occupy a slot in the 2026 allocation range.
+      await this.lockMembershipCounter(manager, '2026');
+      if (
+        await manager.existsBy(InsuranceMembership, {
+          membershipNumber: existingNumber,
+        })
+      ) {
+        throw new ConflictException(
+          'This insurance membership number is already assigned',
+        );
+      }
+      return existingNumber;
+    }
+
+    if (enrolledOn < FIRST_RISE_ENROLLMENT_DATE) {
+      throw new BadRequestException(
+        'Enter the existing membership number for coverage that began before 2026',
+      );
+    }
+    const dated = enrolledOn >= FIRST_DATED_ENROLLMENT_DATE;
+    const counter = await this.lockMembershipCounter(
+      manager,
+      dated ? 'dated' : '2026',
+    );
+    const lastNumber = dated ? MAX_COUNTER_VALUE : LAST_2026_NUMBER;
+    for (
+      let suffix = counter.lastIssued + 1;
+      suffix <= lastNumber;
+      suffix += 1
+    ) {
+      const membershipNumber = dated
+        ? `${enrolledOn}-${suffix}`
+        : `RISE-M-2026-${String(suffix).padStart(6, '0')}`;
+      const claimed = dated
+        ? await manager.existsBy(InsuranceMembership, { membershipNumber })
+        : await this.is2026NumberClaimed(manager, membershipNumber);
+      if (claimed) continue;
+
+      counter.lastIssued = suffix;
+      await manager.save(counter);
+      return membershipNumber;
+    }
+    throw new ConflictException(
+      dated
+        ? 'The dated RISE membership number series is exhausted'
+        : 'The 2026 RISE membership number series ends at 000250 and is exhausted',
+    );
+  }
+
+  private lockMembershipCounter(
+    manager: EntityManager,
+    series: InsuranceMembershipNumberSeries,
+  ) {
+    return manager.findOneOrFail(InsuranceMembershipNumberCounter, {
+      where: { series },
+      lock: { mode: 'pessimistic_write' },
+    });
+  }
+
+  private async is2026NumberClaimed(
+    manager: EntityManager,
+    membershipNumber: string,
+  ) {
+    return (
+      (await manager.existsBy(InsuranceMembership, { membershipNumber })) ||
+      manager.existsBy(InsuranceCoverageRequest, {
+        membershipNumber,
+        status: 'pending',
+      })
+    );
   }
 
   private async requireActiveActor(manager: EntityManager, id: string) {

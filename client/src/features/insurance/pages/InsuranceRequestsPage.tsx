@@ -1,17 +1,14 @@
 import { useEffect, useState } from "react";
 import {
   Alert,
-  Box,
   Button,
   MenuItem,
-  Pagination,
   Paper,
   Snackbar,
   Table,
   TableBody,
   TableCell,
   TableContainer,
-  TableHead,
   TableRow,
   TextField,
   Typography,
@@ -23,6 +20,12 @@ import { useAuthStore } from "@features/auth/authStore";
 import { getApiErrorMessage } from "@utils/apiError";
 import { formatRecordedTimestamp } from "@utils/dateTime";
 import { InsuranceCoverageProofButton } from "../components/InsuranceCoverageProof";
+import {
+  InsuranceListPagination,
+  InsuranceSortHeader,
+  InsuranceStatusChip,
+  InsuranceTableHead,
+} from "../components/InsuranceListControls";
 import { InsuranceRequestReviewDialog } from "../components/InsuranceRequestReviewDialog";
 import { InsuranceRequestSubmitDialog } from "../components/InsuranceRequestSubmitDialog";
 import {
@@ -32,10 +35,20 @@ import {
   requestStatusLabels,
 } from "../components/insuranceRequestDisplay";
 import { useInsuranceRequests } from "../hooks/useInsurance";
-import type { InsuranceRequest, InsuranceRequestStatus } from "../types";
+import type {
+  InsuranceRequest,
+  InsuranceRequestSortField,
+  InsuranceRequestStatus,
+  InsuranceSort,
+} from "../types";
 
 const PAGE_SIZE = 10;
 const STATUSES: InsuranceRequestStatus[] = ["pending", "approved", "rejected"];
+const requestStatusColors = {
+  pending: "warning",
+  approved: "success",
+  rejected: "error",
+} as const satisfies Record<InsuranceRequestStatus, string>;
 
 export default function InsuranceRequestsPage() {
   const viewer = useAuthStore((state) => state.user);
@@ -44,12 +57,17 @@ export default function InsuranceRequestsPage() {
   const canReview = role === "admin" || role === "manager";
   const [status, setStatus] = useState<InsuranceRequestStatus | "">("");
   const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(PAGE_SIZE);
+  const [sort, setSort] = useState<InsuranceSort<InsuranceRequestSortField>>({
+    sortBy: "createdAt",
+    sortDirection: "desc",
+  });
   const [submissionOpen, setSubmissionOpen] = useState(false);
   const [review, setReview] = useState<InsuranceRequest | null>(null);
   const [notice, setNotice] = useState("");
 
   const requests = useInsuranceRequests(
-    { page, limit: PAGE_SIZE, status: status || undefined },
+    { ...sort, page, limit: pageSize, status: status || undefined },
     canSubmit || canReview,
   );
   const data = requests.isError ? undefined : requests.data;
@@ -57,6 +75,11 @@ export default function InsuranceRequestsPage() {
   useEffect(() => {
     if (lastPage !== undefined && page > lastPage) setPage(lastPage);
   }, [lastPage, page]);
+
+  const changeSort = (nextSort: InsuranceSort<InsuranceRequestSortField>) => {
+    setSort(nextSort);
+    setPage(1);
+  };
 
   return (
     <DashboardLayout>
@@ -98,122 +121,151 @@ export default function InsuranceRequestsPage() {
           onRetry={() => requests.refetch()}
         />
       ) : (
-        <TableContainer component={Paper} variant="outlined">
-          <Table
-            size="small"
-            aria-label="Insurance requests"
-            sx={{ minWidth: 850 }}
-          >
-            <TableHead>
-              <TableRow>
-                <TableCell>Borrower</TableCell>
-                <TableCell>Request type</TableCell>
-                <TableCell>Coverage start date</TableCell>
-                <TableCell align="right">Insurance payment</TableCell>
-                <TableCell>Submitted</TableCell>
+        <Paper variant="outlined" sx={{ overflow: "hidden" }}>
+          <TableContainer>
+            <Table
+              size="small"
+              aria-label="Insurance requests"
+              sx={{ minWidth: 850 }}
+            >
+              <InsuranceTableHead>
+                <InsuranceSortHeader
+                  label="Borrower"
+                  field="borrower"
+                  sort={sort}
+                  onSort={changeSort}
+                />
                 <TableCell>Status</TableCell>
+                <TableCell>Request type</TableCell>
+                <InsuranceSortHeader
+                  label="Coverage start date"
+                  field="proposedOn"
+                  sort={sort}
+                  onSort={changeSort}
+                />
+                <TableCell align="right">Insurance payment</TableCell>
+                <InsuranceSortHeader
+                  label="Submitted"
+                  field="createdAt"
+                  sort={sort}
+                  onSort={changeSort}
+                  defaultDirection="desc"
+                />
                 <TableCell align="right">Actions</TableCell>
-              </TableRow>
-            </TableHead>
-            <TableBody>
-              {requests.isLoading && (
-                <TableRow>
-                  <TableCell align="center" colSpan={7}>
-                    <Typography role="status">
-                      Loading insurance requests…
-                    </Typography>
-                  </TableCell>
-                </TableRow>
-              )}
-              {data?.items.length === 0 && (
-                <TableRow>
-                  <TableCell align="center" colSpan={7}>
-                    {status
-                      ? "No requests match this status."
-                      : "No insurance requests."}
-                  </TableCell>
-                </TableRow>
-              )}
-              {data?.items.map((request) => (
-                <TableRow hover key={request.id}>
-                  <TableCell component="th" scope="row">
-                    {request.borrowerName}
-                    <Typography
-                      display="block"
-                      variant="caption"
-                      color="text.secondary"
+              </InsuranceTableHead>
+              <TableBody>
+                {requests.isLoading && (
+                  <TableRow>
+                    <TableCell align="center" colSpan={7}>
+                      <Typography role="status">
+                        Loading insurance requests…
+                      </Typography>
+                    </TableCell>
+                  </TableRow>
+                )}
+                {data?.items.length === 0 && (
+                  <TableRow>
+                    <TableCell align="center" colSpan={7}>
+                      {status
+                        ? "No requests match this status."
+                        : "No insurance requests."}
+                    </TableCell>
+                  </TableRow>
+                )}
+                {data?.items.map((request) => (
+                  <TableRow hover key={request.id}>
+                    <TableCell
+                      component="th"
+                      scope="row"
+                      sx={{ fontWeight: 600 }}
                     >
-                      {request.centerName ?? "Unassigned"}
-                      {request.membershipNumber &&
-                        ` · ${request.membershipNumber}`}
-                    </Typography>
-                  </TableCell>
-                  <TableCell>{requestKindLabels[request.kind]}</TableCell>
-                  <TableCell>
-                    {formatCoverageDate(request.proposedOn)}
-                  </TableCell>
-                  <TableCell align="right">
-                    {formatRecordedPremium(request.recordedPremium)}
-                  </TableCell>
-                  <TableCell>
-                    {request.submittedByName}
-                    <Typography
-                      display="block"
-                      variant="caption"
-                      color="text.secondary"
+                      {request.borrowerName}
+                      <Typography
+                        display="block"
+                        variant="caption"
+                        color="text.secondary"
+                        sx={{ fontWeight: 400 }}
+                      >
+                        {request.centerName ?? "Unassigned"}
+                        {request.membershipNumber &&
+                          ` · ${request.membershipNumber}`}
+                      </Typography>
+                    </TableCell>
+                    <TableCell>
+                      <InsuranceStatusChip
+                        label={requestStatusLabels[request.status]}
+                        color={requestStatusColors[request.status]}
+                      />
+                      {request.decidedByName && request.decidedAt && (
+                        <Typography
+                          display="block"
+                          variant="caption"
+                          color="text.secondary"
+                          sx={{ mt: 0.5 }}
+                        >
+                          {request.decidedByName} ·{" "}
+                          {formatRecordedTimestamp(request.decidedAt)}
+                        </Typography>
+                      )}
+                    </TableCell>
+                    <TableCell>{requestKindLabels[request.kind]}</TableCell>
+                    <TableCell sx={{ whiteSpace: "nowrap" }}>
+                      {formatCoverageDate(request.proposedOn)}
+                    </TableCell>
+                    <TableCell
+                      align="right"
+                      sx={{ fontVariantNumeric: "tabular-nums" }}
                     >
-                      {formatRecordedTimestamp(request.createdAt)}
-                    </Typography>
-                  </TableCell>
-                  <TableCell>
-                    {requestStatusLabels[request.status]}
-                    {request.decidedByName && request.decidedAt && (
+                      {formatRecordedPremium(request.recordedPremium)}
+                    </TableCell>
+                    <TableCell>
+                      {request.submittedByName}
                       <Typography
                         display="block"
                         variant="caption"
                         color="text.secondary"
                       >
-                        {request.decidedByName} ·{" "}
-                        {formatRecordedTimestamp(request.decidedAt)}
+                        {formatRecordedTimestamp(request.createdAt)}
                       </Typography>
-                    )}
-                  </TableCell>
-                  <TableCell align="right">
-                    {canReview && request.status === "pending" && (
-                      <Button
-                        size="small"
-                        aria-label={`Review request for ${request.borrowerName}`}
-                        onClick={() => setReview(request)}
-                      >
-                        Review
-                      </Button>
-                    )}
-                    {request.status === "approved" &&
-                      request.membershipNumber &&
-                      request.approvedTerm && (
-                        <InsuranceCoverageProofButton
-                          borrowerName={request.borrowerName}
-                          membershipNumber={request.membershipNumber}
-                          term={request.approvedTerm}
-                        />
+                    </TableCell>
+                    <TableCell align="right" sx={{ whiteSpace: "nowrap" }}>
+                      {canReview && request.status === "pending" && (
+                        <Button
+                          size="small"
+                          aria-label={`Review request for ${request.borrowerName}`}
+                          onClick={() => setReview(request)}
+                        >
+                          Review
+                        </Button>
                       )}
-                  </TableCell>
-                </TableRow>
-              ))}
-            </TableBody>
-          </Table>
-        </TableContainer>
-      )}
-      {data && data.totalPages > 1 && (
-        <Box sx={{ display: "flex", justifyContent: "center", mt: 2 }}>
-          <Pagination
-            aria-label="Insurance request pagination"
-            page={Math.min(page, data.totalPages)}
-            count={data.totalPages}
-            onChange={(_, value) => setPage(value)}
-            color="primary"
-          />
-        </Box>
+                      {request.status === "approved" &&
+                        request.membershipNumber &&
+                        request.approvedTerm && (
+                          <InsuranceCoverageProofButton
+                            borrowerName={request.borrowerName}
+                            membershipNumber={request.membershipNumber}
+                            term={request.approvedTerm}
+                          />
+                        )}
+                    </TableCell>
+                  </TableRow>
+                ))}
+              </TableBody>
+            </Table>
+          </TableContainer>
+          {data && (
+            <InsuranceListPagination
+              label="Insurance request pagination"
+              result={data}
+              pageSize={pageSize}
+              onPageChange={setPage}
+              onPageSizeChange={(size) => {
+                setPageSize(size);
+                setPage(1);
+              }}
+            />
+          )}
+        </Paper>
       )}
 
       {canSubmit && submissionOpen && (

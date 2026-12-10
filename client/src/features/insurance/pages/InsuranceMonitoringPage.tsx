@@ -16,7 +16,6 @@ import {
   TableBody,
   TableCell,
   TableContainer,
-  TableHead,
   TableRow,
   TextField,
   Typography,
@@ -29,13 +28,31 @@ import { centerKeys } from "@features/centers/hooks/useCenters";
 import { getApiErrorMessage } from "@utils/apiError";
 import { InsuranceCoverageProofButton } from "../components/InsuranceCoverageProof";
 import {
+  InsuranceListPagination,
+  InsuranceSortHeader,
+  InsuranceStatusChip,
+  InsuranceTableHead,
+} from "../components/InsuranceListControls";
+import {
   useInsuranceList,
   useInsurancePremiumSummary,
   useInsuranceTerms,
 } from "../hooks/useInsurance";
-import type { InsuranceCoverageTerm, InsuranceMembership } from "../types";
+import type {
+  InsuranceCoverageStatus,
+  InsuranceCoverageTerm,
+  InsuranceMembership,
+  InsuranceMembershipSortField,
+  InsuranceSort,
+} from "../types";
 
 const PAGE_SIZE = 10;
+const coverageStatusColors = {
+  Active: "success",
+  Upcoming: "info",
+  Expired: "error",
+  Suspended: "default",
+} as const satisfies Record<InsuranceCoverageStatus, string>;
 const currency = new Intl.NumberFormat("en-PH", {
   style: "currency",
   currency: "PHP",
@@ -58,31 +75,38 @@ function formatPremiumTotal(value: string) {
 function CoverageTermCells({ term }: { term: InsuranceCoverageTerm | null }) {
   return (
     <>
-      <TableCell align="right">
+      <TableCell align="right" sx={{ fontVariantNumeric: "tabular-nums" }}>
         {term?.recordedPremium != null
           ? currency.format(Number(term.recordedPremium))
           : "—"}
       </TableCell>
-      <TableCell>
+      <TableCell sx={{ whiteSpace: "nowrap" }}>
         {term ? date.format(new Date(term.enrolledOn)) : "—"}
       </TableCell>
-      <TableCell>
+      <TableCell sx={{ whiteSpace: "nowrap" }}>
         {term ? date.format(new Date(term.validUntil)) : "—"}
       </TableCell>
-      <TableCell>
-        {term?.status ?? "No coverage recorded"}
-        {term?.showRenewalReminder && (
-          <Typography variant="caption" display="block" color="text.secondary">
-            Expiring soon
-          </Typography>
-        )}
-        {term?.status === "Suspended" && term.suspendedOn && (
-          <Typography variant="caption" display="block" color="text.secondary">
-            {date.format(new Date(term.suspendedOn))}
-          </Typography>
-        )}
-      </TableCell>
     </>
+  );
+}
+
+function CoverageStatusCell({ term }: { term: InsuranceCoverageTerm | null }) {
+  const status = term?.status;
+  const expiring = term?.showRenewalReminder;
+  const color = status ? coverageStatusColors[status] : "default";
+
+  return (
+    <TableCell>
+      <InsuranceStatusChip
+        label={expiring ? "Expiring soon" : (status ?? "No coverage recorded")}
+        color={expiring ? "warning" : color}
+      />
+      {status === "Suspended" && term?.suspendedOn && (
+        <Typography variant="caption" display="block" color="text.secondary">
+          {date.format(new Date(term.suspendedOn))}
+        </Typography>
+      )}
+    </TableCell>
   );
 }
 
@@ -91,6 +115,13 @@ export default function InsuranceMonitoringPage() {
   const [debouncedSearch, setDebouncedSearch] = useState("");
   const [centerId, setCenterId] = useState("");
   const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(PAGE_SIZE);
+  const [sort, setSort] = useState<InsuranceSort<InsuranceMembershipSortField>>(
+    {
+      sortBy: "borrower",
+      sortDirection: "asc",
+    },
+  );
   const [historyPage, setHistoryPage] = useState(1);
   const [selectedRecord, setSelectedRecord] =
     useState<InsuranceMembership | null>(null);
@@ -114,7 +145,12 @@ export default function InsuranceMonitoringPage() {
     search: debouncedSearch || undefined,
     centerId: centerId || undefined,
   };
-  const recordsQuery = useInsuranceList({ ...filters, page, limit: PAGE_SIZE });
+  const recordsQuery = useInsuranceList({
+    ...filters,
+    ...sort,
+    page,
+    limit: pageSize,
+  });
   const premiumSummaryQuery = useInsurancePremiumSummary(filters);
   const historyQuery = useInsuranceTerms(
     selectedRecord?.memberId,
@@ -126,6 +162,17 @@ export default function InsuranceMonitoringPage() {
   );
   const records = recordsQuery.isError ? undefined : recordsQuery.data;
   const history = historyQuery.isError ? undefined : historyQuery.data;
+  const lastPage = records?.totalPages;
+  useEffect(() => {
+    if (lastPage !== undefined && page > lastPage) setPage(lastPage);
+  }, [lastPage, page]);
+
+  const changeSort = (
+    nextSort: InsuranceSort<InsuranceMembershipSortField>,
+  ) => {
+    setSort(nextSort);
+    setPage(1);
+  };
 
   const openHistory = (record: InsuranceMembership) => {
     setHistoryPage(1);
@@ -143,6 +190,7 @@ export default function InsuranceMonitoringPage() {
         sx={{
           display: "flex",
           flexDirection: { xs: "column", sm: "row" },
+          flexWrap: "wrap",
           gap: 2,
           mb: 3,
         }}
@@ -159,6 +207,8 @@ export default function InsuranceMonitoringPage() {
           size="small"
           select
           label="Center"
+          SelectProps={{ displayEmpty: true }}
+          InputLabelProps={{ shrink: true }}
           value={centerId}
           disabled={
             !centersQuery.data &&
@@ -235,75 +285,117 @@ export default function InsuranceMonitoringPage() {
           onRetry={() => recordsQuery.refetch()}
         />
       ) : (
-        <TableContainer component={Paper} variant="outlined">
-          <Table
-            size="small"
-            aria-label="Insurance records"
-            sx={{ minWidth: 880 }}
-          >
-            <TableHead>
-              <TableRow>
-                <TableCell>Borrower</TableCell>
-                <TableCell>Center</TableCell>
-                <TableCell>Membership number</TableCell>
-                <TableCell align="right">Recorded insurance payment</TableCell>
-                <TableCell>Enrollment date</TableCell>
-                <TableCell>Valid until</TableCell>
+        <Paper variant="outlined" sx={{ overflow: "hidden" }}>
+          <TableContainer>
+            <Table
+              size="small"
+              aria-label="Insurance records"
+              sx={{
+                minWidth: 960,
+                "& .MuiTableCell-root": { px: 1.5 },
+              }}
+            >
+              <InsuranceTableHead>
+                <InsuranceSortHeader
+                  label="Borrower"
+                  field="borrower"
+                  sort={sort}
+                  onSort={changeSort}
+                />
                 <TableCell>Status</TableCell>
-                <TableCell align="right">Coverage history</TableCell>
-              </TableRow>
-            </TableHead>
-            <TableBody>
-              {records?.items.map((record) => (
-                <TableRow key={record.memberId} hover>
-                  <TableCell component="th" scope="row">
-                    {record.borrowerName}
-                  </TableCell>
-                  <TableCell>{record.centerName ?? "Unassigned"}</TableCell>
-                  <TableCell>{record.membershipNumber}</TableCell>
-                  <CoverageTermCells term={record.latestTerm} />
-                  <TableCell align="right">
-                    <Button
-                      size="small"
-                      aria-label={`View history for ${record.borrowerName}`}
-                      onClick={() => openHistory(record)}
+                <InsuranceSortHeader
+                  label="Center"
+                  field="center"
+                  sort={sort}
+                  onSort={changeSort}
+                />
+                <InsuranceSortHeader
+                  label="Membership number"
+                  field="membershipNumber"
+                  sort={sort}
+                  onSort={changeSort}
+                />
+                <TableCell align="right">Recorded payment</TableCell>
+                <InsuranceSortHeader
+                  label="Enrollment date"
+                  field="enrolledOn"
+                  sort={sort}
+                  onSort={changeSort}
+                />
+                <InsuranceSortHeader
+                  label="Valid until"
+                  field="validUntil"
+                  sort={sort}
+                  onSort={changeSort}
+                />
+                <TableCell align="right">History</TableCell>
+              </InsuranceTableHead>
+              <TableBody>
+                {records?.items.map((record) => (
+                  <TableRow key={record.memberId} hover>
+                    <TableCell
+                      component="th"
+                      scope="row"
+                      sx={{ fontWeight: 600, minWidth: 140 }}
                     >
-                      View history
-                    </Button>
-                  </TableCell>
-                </TableRow>
-              ))}
-              {recordsQuery.isLoading && (
-                <TableRow>
-                  <TableCell align="center" colSpan={8}>
-                    <Typography role="status">
-                      Loading insurance records…
-                    </Typography>
-                  </TableCell>
-                </TableRow>
-              )}
-              {records?.items.length === 0 && (
-                <TableRow>
-                  <TableCell align="center" colSpan={8}>
-                    {debouncedSearch || centerId
-                      ? "No matching insurance records."
-                      : "No insurance records."}
-                  </TableCell>
-                </TableRow>
-              )}
-            </TableBody>
-          </Table>
-        </TableContainer>
-      )}
-      {records && records.totalPages > 1 && (
-        <Pagination
-          aria-label="Insurance records pagination"
-          count={records.totalPages}
-          page={page}
-          onChange={(_, value) => setPage(value)}
-          color="primary"
-          sx={{ mt: 2, "& .MuiPagination-ul": { justifyContent: "center" } }}
-        />
+                      {record.borrowerName}
+                    </TableCell>
+                    <CoverageStatusCell term={record.latestTerm} />
+                    <TableCell>{record.centerName ?? "Unassigned"}</TableCell>
+                    <TableCell
+                      sx={{
+                        whiteSpace: "nowrap",
+                        fontVariantNumeric: "tabular-nums",
+                      }}
+                    >
+                      {record.membershipNumber}
+                    </TableCell>
+                    <CoverageTermCells term={record.latestTerm} />
+                    <TableCell align="right" sx={{ whiteSpace: "nowrap" }}>
+                      <Button
+                        size="small"
+                        aria-label={`View history for ${record.borrowerName}`}
+                        onClick={() => openHistory(record)}
+                      >
+                        View history
+                      </Button>
+                    </TableCell>
+                  </TableRow>
+                ))}
+                {recordsQuery.isLoading && (
+                  <TableRow>
+                    <TableCell align="center" colSpan={8}>
+                      <Typography role="status">
+                        Loading insurance records…
+                      </Typography>
+                    </TableCell>
+                  </TableRow>
+                )}
+                {records?.items.length === 0 && (
+                  <TableRow>
+                    <TableCell align="center" colSpan={8}>
+                      {debouncedSearch || centerId
+                        ? "No matching insurance records."
+                        : "No insurance records."}
+                    </TableCell>
+                  </TableRow>
+                )}
+              </TableBody>
+            </Table>
+          </TableContainer>
+          {records && (
+            <InsuranceListPagination
+              label="Insurance records pagination"
+              result={records}
+              pageSize={pageSize}
+              onPageChange={setPage}
+              onPageSizeChange={(size) => {
+                setPageSize(size);
+                setPage(1);
+              }}
+            />
+          )}
+        </Paper>
       )}
 
       <Dialog
@@ -339,22 +431,25 @@ export default function InsuranceMonitoringPage() {
           )}
           {selectedRecord && history && history.items.length > 0 && (
             <TableContainer>
-              <Table size="small" aria-label="Insurance coverage terms">
-                <TableHead>
-                  <TableRow>
-                    <TableCell align="right">
-                      Recorded insurance payment
-                    </TableCell>
-                    <TableCell>Enrollment date</TableCell>
-                    <TableCell>Valid until</TableCell>
-                    <TableCell>Status</TableCell>
-                    <TableCell align="right">Coverage proof</TableCell>
-                  </TableRow>
-                </TableHead>
+              <Table
+                size="small"
+                aria-label="Insurance coverage terms"
+                sx={{ minWidth: 620 }}
+              >
+                <InsuranceTableHead>
+                  <TableCell align="right">
+                    Recorded insurance payment
+                  </TableCell>
+                  <TableCell>Enrollment date</TableCell>
+                  <TableCell>Valid until</TableCell>
+                  <TableCell>Status</TableCell>
+                  <TableCell align="right">Coverage proof</TableCell>
+                </InsuranceTableHead>
                 <TableBody>
                   {history.items.map((term) => (
                     <TableRow key={term.id}>
                       <CoverageTermCells term={term} />
+                      <CoverageStatusCell term={term} />
                       <TableCell align="right">
                         <InsuranceCoverageProofButton
                           borrowerName={selectedRecord.borrowerName}

@@ -43,13 +43,30 @@ export type InsurancePageQuery = {
   limit?: number;
 };
 
+export type InsuranceSort<Field extends string> = {
+  sortBy: Field;
+  sortDirection: "asc" | "desc";
+};
+
+export type InsuranceMembershipSortField =
+  | "borrower"
+  | "center"
+  | "membershipNumber"
+  | "enrolledOn"
+  | "validUntil";
+
+export type InsuranceRequestSortField = "borrower" | "proposedOn" | "createdAt";
+
 export type InsuranceMembershipFilters = {
   search?: string;
   centerId?: string;
 };
 
-export type InsuranceMembershipQuery = InsurancePageQuery &
+export type InsuranceBorrowerQuery = InsurancePageQuery &
   InsuranceMembershipFilters;
+
+export type InsuranceMembershipQuery = InsuranceBorrowerQuery &
+  Partial<InsuranceSort<InsuranceMembershipSortField>>;
 
 export type InsuranceReloanReminderResponse = {
   reminder: { validUntil: string; daysRemaining: number } | null;
@@ -63,9 +80,10 @@ export type InsuranceRequestKind = "enrollment" | "renewal";
 
 export type InsuranceRequestStatus = "pending" | "approved" | "rejected";
 
-export type InsuranceRequestQuery = InsurancePageQuery & {
-  status?: InsuranceRequestStatus;
-};
+export type InsuranceRequestQuery = InsurancePageQuery &
+  Partial<InsuranceSort<InsuranceRequestSortField>> & {
+    status?: InsuranceRequestStatus;
+  };
 
 export type InsuranceTermSummary = Pick<
   InsuranceCoverageTerm,
@@ -85,6 +103,7 @@ export type InsuranceRequest = InsuranceRequestBorrower & {
   kind: InsuranceRequestKind;
   status: InsuranceRequestStatus;
   proposedOn: string | null;
+  existingMembershipNumber?: string | null;
   recordedPremium: string | null;
   createdAt: string;
   submittedById: string;
@@ -101,6 +120,14 @@ export type SubmitInsuranceRequestInput = {
   proposedOn: string;
   recordedPremium?: string | null;
 } & (
-  | { kind: "enrollment"; expectedTermId?: never }
-  | { kind: "renewal"; expectedTermId: string }
+  | {
+      kind: "enrollment";
+      expectedTermId?: never;
+      existingMembershipNumber?: string;
+    }
+  | {
+      kind: "renewal";
+      expectedTermId: string;
+      existingMembershipNumber?: never;
+    }
 );

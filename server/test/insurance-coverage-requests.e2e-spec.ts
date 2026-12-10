@@ -11,6 +11,7 @@ import { Center } from '../src/centers/entities/center.entity';
 import { Collection } from '../src/collections/entities/collection.entity';
 import { InsuranceCoverageRequest } from '../src/insurance/entities/insurance-coverage-request.entity';
 import { InsuranceCoverageTerm } from '../src/insurance/entities/insurance-coverage-term.entity';
+import { InsuranceMembershipNumberCounter } from '../src/insurance/entities/insurance-membership-number-counter.entity';
 import { InsuranceMembership } from '../src/insurance/entities/insurance-membership.entity';
 import { InsuranceCoverageRequestsService } from '../src/insurance/insurance-coverage-requests.service';
 import { InsuranceCoverageWriter } from '../src/insurance/insurance-coverage-writer.service';
@@ -22,6 +23,7 @@ import { Member } from '../src/members/entities/member.entity';
 import { CreateInsuranceCoverage1796400000000 } from '../src/migrations/1796400000000-CreateInsuranceCoverage';
 import { CreateInsuranceCoverageRequests1796486400000 } from '../src/migrations/1796486400000-CreateInsuranceCoverageRequests';
 import { CreateInsuranceMembershipNumberSequence1796486400001 } from '../src/migrations/1796486400001-CreateInsuranceMembershipNumberSequence';
+import { CreateRiseMembershipNumberCounters1796745600000 } from '../src/migrations/1796745600000-CreateRiseMembershipNumberCounters';
 import { CollectionBatch } from '../src/repayments/entities/collection-batch.entity';
 import { LoanRepaymentAllocation } from '../src/repayments/entities/loan-repayment-allocation.entity';
 import { LoanRepaymentSchedule } from '../src/repayments/entities/loan-repayment-schedule.entity';
@@ -74,6 +76,8 @@ describeWithPostgres(
     const requests = () => dataSource.getRepository(InsuranceCoverageRequest);
     const terms = () => dataSource.getRepository(InsuranceCoverageTerm);
     const memberships = () => dataSource.getRepository(InsuranceMembership);
+    const counters = () =>
+      dataSource.getRepository(InsuranceMembershipNumberCounter);
 
     async function createMember(firstName: string, lastName: string) {
       const id = randomUUID();
@@ -125,6 +129,7 @@ describeWithPostgres(
           CollectionBatch,
           InsuranceCoverageRequest,
           InsuranceCoverageTerm,
+          InsuranceMembershipNumberCounter,
           InsuranceMembership,
           Loan,
           LoanRepaymentAllocation,
@@ -180,11 +185,25 @@ describeWithPostgres(
       await new CreateInsuranceMembershipNumberSequence1796486400001().up(
         queryRunner,
       );
+      await new CreateRiseMembershipNumberCounters1796745600000().up(
+        queryRunner,
+      );
+      expect(await counters().find({ order: { series: 'ASC' } })).toEqual([
+        { series: '2026', lastIssued: 228 },
+        { series: 'dated', lastIssued: 250 },
+      ]);
       writer = new InsuranceCoverageWriter(dataSource);
       service = new InsuranceCoverageRequestsService(dataSource, writer);
     });
 
     beforeEach(async () => {
+      await queryRunner.query(`
+        TRUNCATE "${schema}"."insurance_coverage_request",
+                 "${schema}"."insurance_coverage_term",
+                 "${schema}"."insurance_membership"
+      `);
+      await counters().update({ series: '2026' }, { lastIssued: 228 });
+      await counters().update({ series: 'dated' }, { lastIssued: 250 });
       memberId = await createMember('Fictional', 'Coverage Fixture');
     });
 
@@ -225,6 +244,7 @@ describeWithPostgres(
           { table_name: 'center' },
           { table_name: 'insurance_coverage_term' },
           { table_name: 'insurance_membership' },
+          { table_name: 'insurance_membership_number_counter' },
           { table_name: 'member' },
           { table_name: 'user' },
         ]);
@@ -297,7 +317,7 @@ describeWithPostgres(
         await requests().findOneByOrFail({ id: pending.id }),
       ).toMatchObject(approved);
       const membership = await memberships().findOneByOrFail({ memberId });
-      expect(membership.membershipNumber).toMatch(/^DCLA-INS-[1-9]\d*$/);
+      expect(membership.membershipNumber).toBe('RISE-M-2026-000229');
       const history = await terms().findBy({ memberId });
       expect(history).toMatchObject([
         {
@@ -327,8 +347,7 @@ describeWithPostgres(
       );
       await queryRunner.query(
         `INSERT INTO "${schema}"."insurance_membership" ("memberId", "membershipNumber")
-         SELECT $1, 'DCLA-INS-' || (last_value + CASE WHEN is_called THEN 1 ELSE 0 END)
-         FROM "${schema}"."insurance_membership_number_seq"`,
+         VALUES ($1, 'RISE-M-2026-000229')`,
         [occupiedMemberId],
       );
       const first = await submitEnrollment();
@@ -348,9 +367,137 @@ describeWithPostgres(
         ),
       );
       expect(
-        new Set(allocations.map(({ membershipNumber }) => membershipNumber))
-          .size,
-      ).toBe(3);
+        allocations.map(({ membershipNumber }) => membershipNumber).sort(),
+      ).toEqual([
+        'RISE-M-2026-000229',
+        'RISE-M-2026-000230',
+        'RISE-M-2026-000231',
+      ]);
+    });
+
+    it('reserves a submitted Sheets ID while new enrollments are approved', async () => {
+      const priorMemberId = await createMember(
+        'Fictional',
+        'Prior Sheets Member',
+      );
+      const existingMembershipNumber = 'RISE-M-2026-000229';
+      const claim = await service.submit({
+        kind: 'enrollment',
+        memberId: priorMemberId,
+        submittedById,
+        proposedOn: '2026-12-04',
+        existingMembershipNumber,
+      });
+      await expect(
+        service.submit({
+          kind: 'enrollment',
+          memberId,
+          submittedById,
+          proposedOn: '2026-12-04',
+          existingMembershipNumber,
+        }),
+      ).rejects.toMatchObject({ status: 409 });
+
+      const next = await submitEnrollment();
+      await service.approve({ requestId: next.id, decidedById });
+      await service.approve({ requestId: claim.id, decidedById });
+      expect(await memberships().findOneByOrFail({ memberId })).toMatchObject({
+        membershipNumber: 'RISE-M-2026-000230',
+      });
+      expect(
+        await memberships().findOneByOrFail({ memberId: priorMemberId }),
+      ).toMatchObject({ membershipNumber: existingMembershipNumber });
+    });
+
+    it('issues the remaining 2026 numbers through 000250 and leaves later requests pending', async () => {
+      for (let number = 229; number <= 250; number++) {
+        const id = await createMember('Fictional', `2026 Member ${number}`);
+        const pending = await service.submit({
+          kind: 'enrollment',
+          memberId: id,
+          submittedById,
+          proposedOn: '2026-12-31',
+        });
+        await service.approve({ requestId: pending.id, decidedById });
+        expect(
+          await memberships().findOneByOrFail({ memberId: id }),
+        ).toMatchObject({
+          membershipNumber: `RISE-M-2026-${String(number).padStart(6, '0')}`,
+        });
+      }
+
+      const exhausted = await submitEnrollment();
+      await expect(
+        service.approve({ requestId: exhausted.id, decidedById }),
+      ).rejects.toMatchObject({ status: 409 });
+      expect(
+        await requests().findOneByOrFail({ id: exhausted.id }),
+      ).toMatchObject({ status: 'pending', approvedTermId: null });
+      expect(await memberships().existsBy({ memberId })).toBe(false);
+      expect(await terms().existsBy({ memberId })).toBe(false);
+    });
+
+    it('uses the entered enrollment date from 2027 and keeps the dated count across years', async () => {
+      for (const [proposedOn, expectedNumber] of [
+        ['2027-01-10', '2027-01-10-251'],
+        ['2028-01-03', '2028-01-03-252'],
+      ]) {
+        const id = await createMember(
+          'Fictional',
+          `Dated Member ${proposedOn}`,
+        );
+        const pending = await service.submit({
+          kind: 'enrollment',
+          memberId: id,
+          submittedById,
+          proposedOn,
+        });
+        await service.approve({ requestId: pending.id, decidedById });
+        expect(
+          await memberships().findOneByOrFail({ memberId: id }),
+        ).toMatchObject({ membershipNumber: expectedNumber });
+      }
+
+      const earlier = await submitEnrollment();
+      await service.approve({ requestId: earlier.id, decidedById });
+      expect(await memberships().findOneByOrFail({ memberId })).toMatchObject({
+        membershipNumber: 'RISE-M-2026-000229',
+      });
+    });
+
+    it('allows only one of two pending claims of the same existing number to be approved', async () => {
+      const otherMemberId = await createMember('Fictional', 'Duplicate Claim');
+      const existingMembershipNumber = 'RISE-M-2026-000228';
+      await requests().insert(
+        [memberId, otherMemberId].map((id) => ({
+          kind: 'enrollment' as const,
+          memberId: id,
+          submittedById,
+          proposedOn: '2026-12-04',
+          membershipNumber: existingMembershipNumber,
+        })),
+      );
+      const pending = await requests().find();
+
+      const decisions = await Promise.allSettled(
+        pending.map(({ id }) =>
+          service.approve({ requestId: id, decidedById }),
+        ),
+      );
+      expect(decisions.map(({ status }) => status).sort()).toEqual([
+        'fulfilled',
+        'rejected',
+      ]);
+      expect(
+        decisions.find(({ status }) => status === 'rejected'),
+      ).toMatchObject({ reason: { status: 409 } });
+      expect(
+        await memberships().countBy({
+          membershipNumber: existingMembershipNumber,
+        }),
+      ).toBe(1);
+      expect(await requests().countBy({ status: 'pending' })).toBe(1);
+      expect(await terms().count()).toBe(1);
     });
 
     it('keeps current coverage during pending and rejected renewals, then replaces it on approval', async () => {
@@ -515,10 +662,15 @@ describeWithPostgres(
       ]);
     });
 
-    it('rolls back renewal coverage when saving the decision fails at commit', async () => {
-      const previous = await recordExistingEnrollment();
-      const pending = await submitRenewal(previous.id);
-      await queryRunner.query(`
+    it.each(['enrollment', 'renewal'] as const)(
+      'rolls back %s coverage when saving the decision fails at commit',
+      async (kind) => {
+        const previous =
+          kind === 'renewal' ? await recordExistingEnrollment() : null;
+        const pending = previous
+          ? await submitRenewal(previous.id)
+          : await submitEnrollment();
+        await queryRunner.query(`
       CREATE FUNCTION "${schema}"."fail_fixture_decision"() RETURNS trigger
       LANGUAGE plpgsql AS $$
       BEGIN
@@ -531,24 +683,35 @@ describeWithPostgres(
         FOR EACH ROW WHEN (NEW."status" = 'approved')
         EXECUTE FUNCTION "${schema}"."fail_fixture_decision"();
     `);
-      try {
-        await expect(
-          service.approve({
-            requestId: pending.id,
-            decidedById,
-          }),
-        ).rejects.toThrow('Forced fixture request decision failure');
-      } finally {
-        await queryRunner.query(`
+        try {
+          await expect(
+            service.approve({
+              requestId: pending.id,
+              decidedById,
+            }),
+          ).rejects.toThrow('Forced fixture request decision failure');
+        } finally {
+          await queryRunner.query(`
         DROP TRIGGER "fail_fixture_decision_at_commit" ON "${schema}"."insurance_coverage_request";
         DROP FUNCTION "${schema}"."fail_fixture_decision"();
       `);
-      }
-      expect(
-        await requests().findOneByOrFail({ id: pending.id }),
-      ).toMatchObject(pending);
-      expect(await terms().findBy({ memberId })).toMatchObject([previous]);
-    });
+        }
+        expect(
+          await requests().findOneByOrFail({ id: pending.id }),
+        ).toMatchObject(pending);
+        expect(await terms().findBy({ memberId })).toMatchObject(
+          previous ? [previous] : [],
+        );
+        expect(
+          await counters().findOneByOrFail({ series: '2026' }),
+        ).toMatchObject({
+          lastIssued: 228,
+        });
+        if (!previous) {
+          expect(await memberships().existsBy({ memberId })).toBe(false);
+        }
+      },
+    );
 
     describe('insurance request HTTP workflow', () => {
       const requestPath = '/api/insurance/requests';
@@ -612,6 +775,25 @@ describeWithPostgres(
         expect(items.map(({ id }) => id)).toEqual(
           expect.arrayContaining([own.id, other.id]),
         );
+        await requests().update(
+          { id: own.id },
+          { createdAt: new Date('2000-01-01T00:00:00Z') },
+        );
+        await get(requestPath, decidedById)
+          .query({
+            sortBy: 'createdAt',
+            sortDirection: 'asc',
+            page: 2,
+            limit: 1,
+          })
+          .expect(200)
+          .expect(({ body }) => {
+            expect(body).toMatchObject({
+              items: [{ id: other.id }],
+              total: 2,
+              page: 2,
+            });
+          });
         await post(`${requestPath}/${own.id}/approve`, otherCashierId)
           .send({})
           .expect(403);
@@ -720,6 +902,71 @@ describeWithPostgres(
             total: 1,
             totalPages: 1,
           });
+      });
+
+      it('uses the existing assigned number after review and preserves it on renewal', async () => {
+        const existingMembershipNumber = 'RISE-M-2026-000228';
+        const submitted = await post(requestPath, submittedById)
+          .send({ ...requestBody(), existingMembershipNumber })
+          .expect(201);
+        expect(submitted.body).toMatchObject({
+          existingMembershipNumber,
+          membershipNumber: null,
+          status: 'pending',
+        });
+        const { id } = submitted.body as { id: string };
+
+        const queue = await get(requestPath, decidedById).expect(200);
+        expect(queue.body).toMatchObject({
+          items: [{ id, existingMembershipNumber, membershipNumber: null }],
+        });
+        const approved = await post(`${requestPath}/${id}/approve`, decidedById)
+          .send({})
+          .expect(200);
+        expect(approved.body).toMatchObject({
+          existingMembershipNumber,
+          membershipNumber: existingMembershipNumber,
+          status: 'approved',
+        });
+        const renewal = await submitRenewal(
+          (approved.body as { approvedTerm: { id: string } }).approvedTerm.id,
+        );
+        const renewed = await post(
+          `${requestPath}/${renewal.id}/approve`,
+          decidedById,
+        )
+          .send({})
+          .expect(200);
+        expect(renewed.body).toMatchObject({
+          existingMembershipNumber: null,
+          membershipNumber: existingMembershipNumber,
+          status: 'approved',
+        });
+        expect(
+          await counters().findOneByOrFail({ series: '2026' }),
+        ).toMatchObject({
+          lastIssued: 228,
+        });
+      });
+
+      it('rejects an out-of-range existing number and an existing number on renewal', async () => {
+        await post(requestPath, submittedById)
+          .send({
+            ...requestBody(),
+            existingMembershipNumber: 'RISE-M-2026-000251',
+          })
+          .expect(400);
+
+        const previous = await recordExistingEnrollment();
+        await post(requestPath, submittedById)
+          .send({
+            ...requestBody(),
+            kind: 'renewal',
+            expectedTermId: previous.id,
+            existingMembershipNumber: 'RISE-M-2026-000228',
+          })
+          .expect(400);
+        expect(await requests().existsBy({ memberId })).toBe(false);
       });
     });
   },

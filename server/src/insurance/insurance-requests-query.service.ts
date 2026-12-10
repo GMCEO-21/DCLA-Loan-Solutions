@@ -33,6 +33,7 @@ type RequestSummary = BorrowerSummary & {
   kind: InsuranceRequestKind;
   status: InsuranceRequestStatus;
   proposedOn: string | null;
+  existingMembershipNumber: string | null;
   recordedPremium: string | null;
   createdAt: Date;
   submittedById: string;
@@ -45,6 +46,14 @@ type RequestSummary = BorrowerSummary & {
 };
 
 const BORROWER_NAME = "CONCAT_WS(' ', member.firstName, member.lastName)";
+const REQUEST_SORT_COLUMNS = {
+  borrower: `LOWER(${BORROWER_NAME})`,
+  proposedOn: 'request.proposedOn',
+  createdAt: 'request.createdAt',
+} satisfies Record<
+  NonNullable<FindInsuranceRequestsQueryDto['sortBy']>,
+  string
+>;
 
 function termSummary(alias: 'latest' | 'expected' | 'approved') {
   return `CASE WHEN ${alias}.id IS NOT NULL THEN json_build_object(
@@ -131,7 +140,13 @@ export class InsuranceRequestsQueryService {
   }
 
   async findAll(
-    { page = 1, limit = 10, status }: FindInsuranceRequestsQueryDto,
+    {
+      page = 1,
+      limit = 10,
+      status,
+      sortBy = 'createdAt',
+      sortDirection,
+    }: FindInsuranceRequestsQueryDto,
     submittedById?: string,
   ) {
     const query = this.requestProjection();
@@ -142,10 +157,14 @@ export class InsuranceRequestsQueryService {
     }
     if (status) query.andWhere('request.status = :status', { status });
 
+    const direction =
+      (sortDirection ?? (sortBy === 'createdAt' ? 'desc' : 'asc')) === 'desc'
+        ? 'DESC'
+        : 'ASC';
     const [total, items] = await Promise.all([
       query.clone().getCount(),
       query
-        .orderBy('request.createdAt', 'DESC')
+        .orderBy(REQUEST_SORT_COLUMNS[sortBy], direction, 'NULLS LAST')
         .addOrderBy('request.id', 'DESC')
         .offset((page - 1) * limit)
         .limit(limit)
@@ -195,6 +214,7 @@ export class InsuranceRequestsQueryService {
       .addSelect('request.kind', 'kind')
       .addSelect('request.status', 'status')
       .addSelect('(request.proposedOn)::text', 'proposedOn')
+      .addSelect('request.membershipNumber', 'existingMembershipNumber')
       .addSelect('request.recordedPremium', 'recordedPremium')
       .addSelect('request.createdAt', 'createdAt')
       .addSelect('request.submittedById', 'submittedById')

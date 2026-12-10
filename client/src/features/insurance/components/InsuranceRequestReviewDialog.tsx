@@ -44,6 +44,8 @@ export function InsuranceRequestReviewDialog({
   const processing = approve.isLoading || reject.isLoading;
   const activeMutation = decision === "approve" ? approve : reject;
   const term = request.expectedTerm;
+  const membershipNumber =
+    request.existingMembershipNumber ?? request.membershipNumber;
 
   const chooseDecision = (nextDecision: Decision | null) => {
     approve.reset();
@@ -100,6 +102,16 @@ export function InsuranceRequestReviewDialog({
           <dd>{request.centerName ?? "Unassigned"}</dd>
           <dt>Request type</dt>
           <dd>{requestKindLabels[request.kind]}</dd>
+          {membershipNumber && (
+            <>
+              <dt>
+                {request.existingMembershipNumber
+                  ? "Membership number from Sheets"
+                  : "Membership number"}
+              </dt>
+              <dd>{membershipNumber}</dd>
+            </>
+          )}
           <dt>Coverage start date</dt>
           <dd>{formatCoverageDate(request.proposedOn)}</dd>
           <dt>Insurance payment</dt>

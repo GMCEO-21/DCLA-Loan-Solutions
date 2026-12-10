@@ -1,5 +1,6 @@
 import api from "@utils/api";
 import type {
+  InsuranceBorrowerQuery,
   InsuranceCoverageTerm,
   InsuranceMembership,
   InsuranceMembershipFilters,
@@ -39,12 +40,25 @@ function membershipFilters(query: InsuranceMembershipFilters) {
   };
 }
 
-function membershipParams(query: InsuranceMembershipQuery) {
+function borrowerParams(query: InsuranceBorrowerQuery) {
   return { ...pageParams(query), ...membershipFilters(query) };
 }
 
+function membershipParams(query: InsuranceMembershipQuery) {
+  return {
+    ...borrowerParams(query),
+    sortBy: query.sortBy,
+    sortDirection: query.sortDirection,
+  };
+}
+
 function requestParams(query: InsuranceRequestQuery) {
-  return { ...pageParams(query), status: query.status };
+  return {
+    ...pageParams(query),
+    status: query.status,
+    sortBy: query.sortBy,
+    sortDirection: query.sortDirection,
+  };
 }
 
 const membershipListsKey = ["insurance", "memberships"] as const;
@@ -76,12 +90,12 @@ export const insuranceKeys = {
       requestParams(query),
     ] as const,
   requestMemberLists: requestMemberListsKey,
-  requestMembers: (query: InsuranceMembershipQuery, viewer: InsuranceViewer) =>
+  requestMembers: (query: InsuranceBorrowerQuery, viewer: InsuranceViewer) =>
     [
       ...requestMemberListsKey,
       viewer?.id ?? null,
       viewer?.role ?? null,
-      membershipParams(query),
+      borrowerParams(query),
     ] as const,
 };
 
@@ -134,12 +148,12 @@ export const InsuranceAPI = {
   },
 
   async getRequestMembers(
-    query: InsuranceMembershipQuery = {},
+    query: InsuranceBorrowerQuery = {},
     signal?: AbortSignal,
   ) {
     const response = await api.get<
       InsurancePagedResult<InsuranceRequestMember>
-    >(`${REQUESTS_PATH}/members`, { params: membershipParams(query), signal });
+    >(`${REQUESTS_PATH}/members`, { params: borrowerParams(query), signal });
     return response.data;
   },
 

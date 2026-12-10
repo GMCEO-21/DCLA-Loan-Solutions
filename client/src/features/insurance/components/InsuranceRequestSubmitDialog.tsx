@@ -51,6 +51,7 @@ export function InsuranceRequestSubmitDialog({
   const [borrower, setBorrower] = useState<InsuranceRequestMember | null>(null);
   const [proposedOn, setProposedOn] = useState(getManilaBusinessDate);
   const [premium, setPremium] = useState("");
+  const [existingMembershipNumber, setExistingMembershipNumber] = useState("");
 
   const members = useInsuranceRequestMembers(
     { page, limit: PAGE_SIZE, search: searchTerm || undefined },
@@ -58,6 +59,8 @@ export function InsuranceRequestSubmitDialog({
   );
   const submit = useSubmitInsuranceRequest();
   const latest = borrower?.latestTerm;
+  const canEnterMembershipNumber =
+    borrower && !latest && !borrower.membershipNumber;
   const title = borrower
     ? latest
       ? "Request insurance renewal"
@@ -78,6 +81,7 @@ export function InsuranceRequestSubmitDialog({
     setBorrower(member);
     setProposedOn(getManilaBusinessDate());
     setPremium("");
+    setExistingMembershipNumber("");
     submit.reset();
   };
 
@@ -90,10 +94,19 @@ export function InsuranceRequestSubmitDialog({
       proposedOn,
       recordedPremium: premium.trim() || null,
     };
+    const membershipNumber = canEnterMembershipNumber
+      ? existingMembershipNumber.trim().toUpperCase()
+      : "";
     submit.mutate(
       latest
         ? { ...details, kind: "renewal", expectedTermId: latest.id }
-        : { ...details, kind: "enrollment" },
+        : {
+            ...details,
+            kind: "enrollment",
+            ...(membershipNumber
+              ? { existingMembershipNumber: membershipNumber }
+              : {}),
+          },
       { onSuccess: onSubmitted },
     );
   };
@@ -139,6 +152,19 @@ export function InsuranceRequestSubmitDialog({
             </Box>
             {submit.isError && (
               <RequestErrorAlert message={getApiErrorMessage(submit.error)} />
+            )}
+            {canEnterMembershipNumber && (
+              <TextField
+                label="Existing membership number (optional)"
+                value={existingMembershipNumber}
+                disabled={submit.isLoading}
+                onChange={(event) =>
+                  setExistingMembershipNumber(event.target.value)
+                }
+                inputProps={{ autoCapitalize: "characters", spellCheck: false }}
+                placeholder="RISE-M-2026-000228"
+                helperText="Enter the member’s number from Google Sheets. Leave blank to assign a new number on approval."
+              />
             )}
             <TextField
               autoFocus

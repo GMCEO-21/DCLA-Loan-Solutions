@@ -4,7 +4,7 @@ import { Repository } from 'typeorm';
 import { getFinancialBusinessDate } from '../common/financial-business-date';
 import { Loan } from '../loans/loan.entity';
 import {
-  FindInsuranceQueryDto,
+  FindInsuranceMonitoringQueryDto,
   InsurancePageQueryDto,
   InsurancePremiumSummaryQueryDto,
 } from './dto/find-insurance-query.dto';
@@ -21,6 +21,17 @@ type MembershipRow = {
 };
 
 const BORROWER_NAME = "CONCAT_WS(' ', member.firstName, member.lastName)";
+const MEMBERSHIP_SORT_COLUMNS = {
+  borrower: `LOWER(${BORROWER_NAME})`,
+  center: 'LOWER(center.name)',
+  membershipNumber:
+    "CAST(SUBSTRING(membership.membershipNumber FROM '[0-9]+$') AS numeric)",
+  enrolledOn: 'latest.enrolledOn',
+  validUntil: 'latest.validUntil',
+} satisfies Record<
+  NonNullable<FindInsuranceMonitoringQueryDto['sortBy']>,
+  string
+>;
 
 @Injectable()
 export class InsuranceService {
@@ -31,23 +42,49 @@ export class InsuranceService {
     private readonly terms: Repository<InsuranceCoverageTerm>,
   ) {}
 
-  async findAll(query: FindInsuranceQueryDto) {
-    const { page = 1, limit = 10 } = query;
+  async findAll(query: FindInsuranceMonitoringQueryDto) {
+    const { page = 1, limit = 10, sortBy, sortDirection } = query;
     const asOf = getFinancialBusinessDate();
     const memberships = this.filterMemberships(query).leftJoin(
       'member.center',
       'center',
     );
+    const rowsQuery = memberships.clone();
+    if (sortBy === 'enrolledOn' || sortBy === 'validUntil') {
+      const latestId = rowsQuery
+        .subQuery()
+        .select('term.id')
+        .from(InsuranceCoverageTerm, 'term')
+        .where('term.memberId = membership.memberId')
+        .orderBy('term.enrolledOn', 'DESC')
+        .addOrderBy('term.createdAt', 'DESC')
+        .addOrderBy('term.id', 'DESC')
+        .limit(1)
+        .getQuery();
+      rowsQuery.leftJoin(
+        InsuranceCoverageTerm,
+        'latest',
+        `latest.id = ${latestId}`,
+      );
+    }
+
+    if (sortBy) {
+      rowsQuery.orderBy(
+        MEMBERSHIP_SORT_COLUMNS[sortBy],
+        sortDirection === 'desc' ? 'DESC' : 'ASC',
+        'NULLS LAST',
+      );
+    }
 
     const [total, rows] = await Promise.all([
-      memberships.clone().getCount(),
-      memberships
+      memberships.getCount(),
+      rowsQuery
         .select('membership.memberId', 'memberId')
         .addSelect(BORROWER_NAME, 'borrowerName')
         .addSelect('center.id', 'centerId')
         .addSelect('center.name', 'centerName')
         .addSelect('membership.membershipNumber', 'membershipNumber')
-        .orderBy('member.lastName', 'ASC')
+        .addOrderBy('member.lastName', 'ASC')
         .addOrderBy('member.firstName', 'ASC')
         .addOrderBy('membership.memberId', 'ASC')
         .offset((page - 1) * limit)

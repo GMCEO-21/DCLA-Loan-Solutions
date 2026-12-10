@@ -1,5 +1,10 @@
 import { Document, Page, View, Text, StyleSheet, pdf } from '@react-pdf/renderer';
 import type { LoanRepaymentScheduleRow } from '@features/loans/types';
+import {
+  DCLA_DOCUMENT_WATERMARK,
+  DCLA_DOCUMENT_WATERMARK_OPACITY,
+  DCLA_PASSBOOK_ISSUER,
+} from './dclaDocumentBrand';
 
 interface Member {
   firstName: string;
@@ -52,7 +57,7 @@ const styles = StyleSheet.create({
   watermark: { position: 'absolute', opacity: 0.08 },
   watermarkText: {
     position: 'absolute',
-    opacity: 0.08,
+    opacity: DCLA_DOCUMENT_WATERMARK_OPACITY,
     fontSize: 100,
     fontWeight: 'bold',
     color: '#000',
@@ -189,9 +194,11 @@ export const generateLoanPassbookPDF = async (
   const docElement = (
     <Document>
       <Page size="A4" style={styles.page}>
-        <Text style={[styles.watermarkText, { left: 150, top: 100 }]} fixed>DCLA</Text>
+        <Text style={[styles.watermarkText, { left: 150, top: 100 }]} fixed>
+          {DCLA_DOCUMENT_WATERMARK}
+        </Text>
 
-        <Text style={styles.headerText}>DCLA BUSINESS SOLUTIONS</Text>
+        <Text style={styles.headerText}>{DCLA_PASSBOOK_ISSUER}</Text>
 
         <View style={styles.grid}>
           <InfoRow label1="Client Name" value1={fullName} label2="Loan Amount" value2={`P ${principal.toLocaleString()}`} />
