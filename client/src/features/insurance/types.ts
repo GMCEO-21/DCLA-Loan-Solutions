@@ -66,7 +66,19 @@ export type InsuranceBorrowerQuery = InsurancePageQuery &
   InsuranceMembershipFilters;
 
 export type InsuranceMembershipQuery = InsuranceBorrowerQuery &
-  Partial<InsuranceSort<InsuranceMembershipSortField>>;
+  Partial<InsuranceSort<InsuranceMembershipSortField>> & {
+    coverage?: InsuranceCoverageFilter;
+  };
+
+export type InsuranceCoverageFilter = "covered" | "expiringSoon" | "expired";
+
+export type InsuranceCoverageSummary = Record<InsuranceCoverageFilter, number>;
+
+export type InsuranceMemberStatus = {
+  asOf: string;
+  membershipNumber: string | null;
+  term: InsuranceCoverageTerm | null;
+};
 
 export type InsuranceReloanReminderResponse = {
   reminder: { validUntil: string; daysRemaining: number } | null;
@@ -79,6 +91,10 @@ export type InsurancePremiumSummary = {
 export type InsuranceRequestKind = "enrollment" | "renewal";
 
 export type InsuranceRequestStatus = "pending" | "approved" | "rejected";
+
+export type InsuranceRequestMemberQuery = InsuranceBorrowerQuery & {
+  memberId?: string;
+};
 
 export type InsuranceRequestQuery = InsurancePageQuery &
   Partial<InsuranceSort<InsuranceRequestSortField>> & {

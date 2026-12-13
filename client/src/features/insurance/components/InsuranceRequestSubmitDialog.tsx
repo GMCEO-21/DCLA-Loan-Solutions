@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import type { FormEvent } from "react";
 import {
+  Alert,
   Box,
   Button,
   Dialog,
@@ -32,6 +33,7 @@ const PAGE_SIZE = 10;
 const FORM_ID = "insurance-request-submission";
 
 interface InsuranceRequestSubmitDialogProps {
+  renewalTarget?: { memberId: string; termId: string };
   onClose: () => void;
   onSubmitted: () => void;
 }
@@ -43,13 +45,15 @@ function borrowerDetails(borrower: InsuranceRequestMember) {
 }
 
 export function InsuranceRequestSubmitDialog({
+  renewalTarget,
   onClose,
   onSubmitted,
 }: InsuranceRequestSubmitDialogProps) {
   const [search, setSearch] = useState("");
   const [searchTerm, setSearchTerm] = useState("");
   const [page, setPage] = useState(1);
-  const [borrower, setBorrower] = useState<InsuranceRequestMember | null>(null);
+  const [selectedBorrower, setSelectedBorrower] =
+    useState<InsuranceRequestMember | null>(null);
   const [proposedOn, setProposedOn] = useState(getManilaBusinessDate);
   const [premium, setPremium] = useState("");
   const [existingMembershipNumber, setExistingMembershipNumber] = useState("");
@@ -57,9 +61,20 @@ export function InsuranceRequestSubmitDialog({
   const [sheetValidUntil, setSheetValidUntil] = useState("");
 
   const members = useInsuranceRequestMembers(
-    { page, limit: PAGE_SIZE, search: searchTerm || undefined },
-    borrower === null,
+    renewalTarget
+      ? { memberId: renewalTarget.memberId, limit: 1 }
+      : { page, limit: PAGE_SIZE, search: searchTerm || undefined },
+    Boolean(renewalTarget) || selectedBorrower === null,
   );
+  const renewalBorrower =
+    renewalTarget && !members.isError
+      ? members.data?.items.find(
+          (member) =>
+            member.memberId === renewalTarget.memberId &&
+            member.latestTerm?.id === renewalTarget.termId,
+        )
+      : undefined;
+  const borrower = renewalTarget ? (renewalBorrower ?? null) : selectedBorrower;
   const submit = useSubmitInsuranceRequest();
   const latest = borrower?.latestTerm;
   const canEnterMembershipNumber =
@@ -77,14 +92,16 @@ export function InsuranceRequestSubmitDialog({
     Boolean(sheetEnrollmentDate && sheetValidUntil) &&
     sheetValidUntil < sheetEnrollmentDate;
   const canSubmit =
-    Boolean(coverageStartDate && validUntil) &&
+    Boolean(borrower && coverageStartDate && validUntil) &&
     !sheetDatesOutOfOrder &&
+    !(renewalTarget && members.isFetching) &&
     !submit.isLoading;
-  const title = borrower
-    ? latest
+  const title =
+    renewalTarget || latest
       ? "Request insurance renewal"
-      : "Request insurance enrollment"
-    : "New insurance request";
+      : borrower
+        ? "Request insurance enrollment"
+        : "New insurance request";
 
   useEffect(() => {
     const trimmed = search.trim();
@@ -97,7 +114,7 @@ export function InsuranceRequestSubmitDialog({
   }, [search, searchTerm]);
 
   const selectBorrower = (member: InsuranceRequestMember) => {
-    setBorrower(member);
+    setSelectedBorrower(member);
     setProposedOn(getManilaBusinessDate());
     setPremium("");
     setExistingMembershipNumber("");
@@ -172,13 +189,15 @@ export function InsuranceRequestSubmitDialog({
                   {formatCoverageDate(latest.validUntil)}
                 </Typography>
               )}
-              <Button
-                size="small"
-                disabled={submit.isLoading}
-                onClick={() => setBorrower(null)}
-              >
-                Change borrower
-              </Button>
+              {!renewalTarget && (
+                <Button
+                  size="small"
+                  disabled={submit.isLoading}
+                  onClick={() => setSelectedBorrower(null)}
+                >
+                  Change borrower
+                </Button>
+              )}
             </Box>
             {submit.isError && (
               <RequestErrorAlert message={getApiErrorMessage(submit.error)} />
@@ -256,6 +275,22 @@ export function InsuranceRequestSubmitDialog({
               helperText="Leave blank if no amount was recorded."
             />
           </Stack>
+        ) : renewalTarget ? (
+          members.isError ? (
+            <RequestErrorAlert
+              message={`Unable to load renewal details. ${getApiErrorMessage(members.error)}`}
+              onRetry={() => members.refetch()}
+            />
+          ) : members.isFetching ? (
+            <Typography role="status" color="text.secondary">
+              Checking the latest coverage…
+            </Typography>
+          ) : (
+            <Alert severity="info">
+              This coverage term is no longer the latest. Check the member’s
+              coverage before requesting a renewal.
+            </Alert>
+          )
         ) : (
           <Stack spacing={2} sx={{ pt: 1 }}>
             <TextField

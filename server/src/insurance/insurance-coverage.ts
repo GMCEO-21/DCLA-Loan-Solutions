@@ -6,7 +6,7 @@ import {
 import type { InsuranceCoverageTerm } from './entities/insurance-coverage-term.entity';
 
 const COVERAGE_DAYS = 180;
-const RENEWAL_REMINDER_DAYS = 60;
+export const RENEWAL_REMINDER_DAYS = 60;
 
 type CoverageDates = Pick<
   InsuranceCoverageTerm,

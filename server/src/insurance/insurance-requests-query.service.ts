@@ -1,8 +1,10 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
 import { DataSource } from 'typeorm';
 import { Member } from '../members/entities/member.entity';
-import type { FindInsuranceQueryDto } from './dto/find-insurance-query.dto';
-import type { FindInsuranceRequestsQueryDto } from './dto/insurance-requests.dto';
+import type {
+  FindInsuranceRequestMembersQueryDto,
+  FindInsuranceRequestsQueryDto,
+} from './dto/insurance-requests.dto';
 import {
   InsuranceCoverageRequest,
   type InsuranceRequestKind,
@@ -84,7 +86,8 @@ export class InsuranceRequestsQueryService {
     limit = 10,
     centerId,
     search,
-  }: FindInsuranceQueryDto) {
+    memberId,
+  }: FindInsuranceRequestMembersQueryDto) {
     const query = this.dataSource
       .getRepository(Member)
       .createQueryBuilder('member')
@@ -95,6 +98,7 @@ export class InsuranceRequestsQueryService {
         'membership.memberId = member.id',
       );
 
+    if (memberId) query.andWhere('member.id = :memberId', { memberId });
     if (centerId) query.andWhere('member.centerId = :centerId', { centerId });
     if (search?.trim()) {
       const pattern = `%${search.trim().replace(/[!%_]/g, '!$&')}%`;

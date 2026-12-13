@@ -80,8 +80,19 @@ describe("Application navigation", () => {
         "Insurance Requests",
       ],
     ],
-    ["cashier", ["Collections", "Transactions", "Insurance Requests"]],
-    ["loan processor", ["Members", "Centers", "Transactions"]],
+    [
+      "cashier",
+      [
+        "Collections",
+        "Transactions",
+        "Insurance Monitoring",
+        "Insurance Requests",
+      ],
+    ],
+    [
+      "loan processor",
+      ["Members", "Centers", "Transactions", "Insurance Monitoring"],
+    ],
   ])("preserves authorized desktop navigation for %s", (role, labels) => {
     const { container } = setup(role as string);
     const logo = container.querySelector<HTMLImageElement>('img[alt=""]');

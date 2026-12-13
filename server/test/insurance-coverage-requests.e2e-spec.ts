@@ -883,6 +883,19 @@ describeWithPostgres(
 
         await get(path, decidedById).query(query).expect(403);
         await get(path, loanProcessorId).query(query).expect(403);
+        await get(path, loanProcessorId)
+          .query({ memberId: lookupMemberId })
+          .expect(403);
+        await get(path, otherCashierId)
+          .query({ memberId: 'invalid' })
+          .expect(400);
+        const exactMatch = await get(path, otherCashierId)
+          .query({ memberId: lookupMemberId, limit: 1 })
+          .expect(200);
+        expect(exactMatch.body).toMatchObject({
+          items: [{ memberId: lookupMemberId, latestTerm: { id: term.id } }],
+          total: 1,
+        });
         await get(path, otherCashierId)
           .query(query)
           .expect(200, {

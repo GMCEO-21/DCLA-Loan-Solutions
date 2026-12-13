@@ -16,6 +16,7 @@ import {
 import PageHeader from "@components/common/PageHeader";
 import RequestErrorAlert from "@components/common/RequestErrorAlert";
 import DashboardLayout from "@components/layout/PrivateLayout";
+import { canSubmitInsuranceRequests } from "@features/auth/access";
 import { useAuthStore } from "@features/auth/authStore";
 import { getApiErrorMessage } from "@utils/apiError";
 import { formatRecordedTimestamp } from "@utils/dateTime";
@@ -53,7 +54,7 @@ const requestStatusColors = {
 export default function InsuranceRequestsPage() {
   const viewer = useAuthStore((state) => state.user);
   const role = viewer?.role;
-  const canSubmit = role === "admin" || role === "cashier";
+  const canSubmit = canSubmitInsuranceRequests(role);
   const canReview = role === "admin" || role === "manager";
   const [status, setStatus] = useState<InsuranceRequestStatus | "">("");
   const [page, setPage] = useState(1);

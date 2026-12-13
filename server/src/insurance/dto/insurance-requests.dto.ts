@@ -11,12 +11,19 @@ import type {
   InsuranceRequestStatus,
 } from '../entities/insurance-coverage-request.entity';
 import {
+  FindInsuranceQueryDto,
   INSURANCE_SORT_DIRECTIONS,
   InsurancePageQueryDto,
   type InsuranceSortDirection,
 } from './find-insurance-query.dto';
 
 const REQUEST_SORT_FIELDS = ['borrower', 'proposedOn', 'createdAt'] as const;
+
+export class FindInsuranceRequestMembersQueryDto extends FindInsuranceQueryDto {
+  @IsOptional()
+  @IsUUID()
+  memberId?: string;
+}
 
 export class SubmitInsuranceRequestDto {
   @IsUUID()

@@ -1,6 +1,7 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
+import { addDaysToDateOnly, parseDateOnly } from '../common/date-only';
 import { getFinancialBusinessDate } from '../common/financial-business-date';
 import { Loan } from '../loans/loan.entity';
 import {
@@ -10,7 +11,15 @@ import {
 } from './dto/find-insurance-query.dto';
 import { InsuranceCoverageTerm } from './entities/insurance-coverage-term.entity';
 import { InsuranceMembership } from './entities/insurance-membership.entity';
-import { getInsuranceCoverageState } from './insurance-coverage';
+import {
+  getInsuranceCoverageState,
+  RENEWAL_REMINDER_DAYS,
+} from './insurance-coverage';
+
+type StatusTerm = Pick<
+  InsuranceCoverageTerm,
+  'id' | 'enrolledOn' | 'validUntil' | 'suspendedOn' | 'recordedPremium'
+>;
 
 type MembershipRow = {
   memberId: string;
@@ -18,6 +27,7 @@ type MembershipRow = {
   centerId: string | null;
   centerName: string | null;
   membershipNumber: string;
+  term: StatusTerm | null;
 };
 
 const BORROWER_NAME = "CONCAT_WS(' ', member.firstName, member.lastName)";
@@ -33,6 +43,19 @@ const MEMBERSHIP_SORT_COLUMNS = {
   string
 >;
 
+// Keep the same inclusive date boundaries as getInsuranceCoverageState.
+function activeOnDate(alias: 'candidate' | 'latest') {
+  return `${alias}.enrolledOn <= :asOf AND ${alias}.validUntil >= :asOf
+    AND (${alias}.suspendedOn IS NULL OR ${alias}.suspendedOn > :asOf)`;
+}
+
+const COVERAGE_FILTERS = {
+  covered: activeOnDate('latest'),
+  expiringSoon: `${activeOnDate('latest')} AND latest.validUntil < :renewalCutoff`,
+  expired: `latest.enrolledOn <= :asOf AND latest.validUntil < :asOf
+    AND (latest.suspendedOn IS NULL OR latest.suspendedOn > :asOf)`,
+};
+
 @Injectable()
 export class InsuranceService {
   constructor(
@@ -42,48 +65,39 @@ export class InsuranceService {
     private readonly terms: Repository<InsuranceCoverageTerm>,
   ) {}
 
-  async findAll(query: FindInsuranceMonitoringQueryDto) {
-    const { page = 1, limit = 10, sortBy, sortDirection } = query;
+  async findAll(
+    query: FindInsuranceMonitoringQueryDto,
+    canViewPayments: boolean,
+  ) {
+    const { page = 1, limit = 10, coverage, sortBy, sortDirection } = query;
     const asOf = getFinancialBusinessDate();
-    const memberships = this.filterMemberships(query).leftJoin(
+    const memberships = this.withCurrentTerm(query, asOf).leftJoin(
       'member.center',
       'center',
     );
-    const rowsQuery = memberships.clone();
-    if (sortBy === 'enrolledOn' || sortBy === 'validUntil') {
-      const latestId = rowsQuery
-        .subQuery()
-        .select('term.id')
-        .from(InsuranceCoverageTerm, 'term')
-        .where('term.memberId = membership.memberId')
-        .orderBy('term.enrolledOn', 'DESC')
-        .addOrderBy('term.createdAt', 'DESC')
-        .addOrderBy('term.id', 'DESC')
-        .limit(1)
-        .getQuery();
-      rowsQuery.leftJoin(
-        InsuranceCoverageTerm,
-        'latest',
-        `latest.id = ${latestId}`,
-      );
+    if (coverage) {
+      memberships.andWhere(COVERAGE_FILTERS[coverage]);
     }
 
-    if (sortBy) {
-      rowsQuery.orderBy(
-        MEMBERSHIP_SORT_COLUMNS[sortBy],
+    const sortField =
+      sortBy ?? (coverage === 'expiringSoon' ? 'validUntil' : undefined);
+    if (sortField) {
+      memberships.orderBy(
+        MEMBERSHIP_SORT_COLUMNS[sortField],
         sortDirection === 'desc' ? 'DESC' : 'ASC',
         'NULLS LAST',
       );
     }
 
     const [total, rows] = await Promise.all([
-      memberships.getCount(),
-      rowsQuery
+      memberships.clone().getCount(),
+      memberships
         .select('membership.memberId', 'memberId')
         .addSelect(BORROWER_NAME, 'borrowerName')
         .addSelect('center.id', 'centerId')
         .addSelect('center.name', 'centerName')
         .addSelect('membership.membershipNumber', 'membershipNumber')
+        .addSelect(this.termProjection(canViewPayments), 'term')
         .addOrderBy('member.lastName', 'ASC')
         .addOrderBy('member.firstName', 'ASC')
         .addOrderBy('membership.memberId', 'ASC')
@@ -92,34 +106,89 @@ export class InsuranceService {
         .getRawMany<MembershipRow>(),
     ]);
 
-    const latestTerms = rows.length
-      ? await this.terms
-          .createQueryBuilder('term')
-          .distinctOn(['term.memberId'])
-          .where('term.memberId IN (:...memberIds)', {
-            memberIds: rows.map(({ memberId }) => memberId),
-          })
-          .orderBy('term.memberId', 'ASC')
-          .addOrderBy('term.enrolledOn', 'DESC')
-          .addOrderBy('term.createdAt', 'DESC')
-          .addOrderBy('term.id', 'DESC')
-          .getMany()
-      : [];
-    const latestByMember = new Map(
-      latestTerms.map((term) => [term.memberId, term]),
-    );
-
     return {
-      items: rows.map((row) => {
-        const term = latestByMember.get(row.memberId);
-        return { ...row, latestTerm: term ? this.toTerm(term, asOf) : null };
-      }),
+      items: rows.map(({ term, ...row }) => ({
+        ...row,
+        latestTerm: term ? this.toTerm(term, asOf) : null,
+      })),
       total,
       page,
       limit,
       totalPages: Math.ceil(total / limit) || 1,
       asOf,
     };
+  }
+
+  async getCoverageSummary(query: InsurancePremiumSummaryQueryDto) {
+    const asOf = getFinancialBusinessDate();
+    return this.withCurrentTerm(query, asOf)
+      .select(
+        `COUNT(*) FILTER (WHERE ${COVERAGE_FILTERS.covered})::int`,
+        'covered',
+      )
+      .addSelect(
+        `COUNT(*) FILTER (WHERE ${COVERAGE_FILTERS.expiringSoon})::int`,
+        'expiringSoon',
+      )
+      .addSelect(
+        `COUNT(*) FILTER (WHERE ${COVERAGE_FILTERS.expired})::int`,
+        'expired',
+      )
+      .getRawOne<{ covered: number; expiringSoon: number; expired: number }>();
+  }
+
+  async getMemberStatus(memberId: string) {
+    const asOf = getFinancialBusinessDate();
+    const record = await this.withCurrentTerm({}, asOf)
+      .andWhere('membership.memberId = :memberId', { memberId })
+      .select('membership.membershipNumber', 'membershipNumber')
+      .addSelect(this.termProjection(false), 'term')
+      .getRawOne<Pick<MembershipRow, 'membershipNumber' | 'term'>>();
+
+    return {
+      asOf,
+      membershipNumber: record?.membershipNumber ?? null,
+      term: record?.term ? this.toTerm(record.term, asOf) : null,
+    };
+  }
+
+  private withCurrentTerm(
+    query: InsurancePremiumSummaryQueryDto,
+    asOf: string,
+  ) {
+    const memberships = this.filterMemberships(query);
+    const termId = memberships
+      .subQuery()
+      .select('candidate.id')
+      .from(InsuranceCoverageTerm, 'candidate')
+      .where('candidate.memberId = membership.memberId')
+      // A scheduled renewal must not hide the term that still covers today.
+      .orderBy(`CASE WHEN ${activeOnDate('candidate')} THEN 0 ELSE 1 END`)
+      .addOrderBy('candidate.enrolledOn', 'DESC')
+      .addOrderBy('candidate.createdAt', 'DESC')
+      .addOrderBy('candidate.id', 'DESC')
+      .limit(1)
+      .getQuery();
+
+    return memberships
+      .leftJoin(InsuranceCoverageTerm, 'latest', `latest.id = ${termId}`)
+      .setParameters({
+        asOf,
+        renewalCutoff: addDaysToDateOnly(
+          parseDateOnly(asOf),
+          RENEWAL_REMINDER_DAYS,
+        ),
+      });
+  }
+
+  private termProjection(canViewPayments: boolean) {
+    return `CASE WHEN latest.id IS NOT NULL THEN json_build_object(
+      'id', latest.id,
+      'enrolledOn', (latest.enrolledOn)::text,
+      'validUntil', (latest.validUntil)::text,
+      'suspendedOn', (latest.suspendedOn)::text,
+      'recordedPremium', ${canViewPayments ? '(latest.recordedPremium)::text' : 'NULL'}
+    ) END`;
   }
 
   async getPremiumSummary(query: InsurancePremiumSummaryQueryDto) {
@@ -227,7 +296,7 @@ export class InsuranceService {
     return memberships;
   }
 
-  private toTerm(term: InsuranceCoverageTerm, asOf: string) {
+  private toTerm(term: StatusTerm, asOf: string) {
     const { id, enrolledOn, validUntil, suspendedOn, recordedPremium } = term;
     const { status, showRenewalReminder } = getInsuranceCoverageState(
       term,

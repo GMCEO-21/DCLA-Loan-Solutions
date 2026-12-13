@@ -8,16 +8,30 @@ import {
 import { useAuthStore } from "@features/auth/authStore";
 import { InsuranceAPI, insuranceKeys } from "../api";
 import type {
-  InsuranceBorrowerQuery,
   InsuranceMembershipFilters,
   InsuranceMembershipQuery,
   InsurancePageQuery,
+  InsuranceRequestMemberQuery,
   InsuranceRequestQuery,
 } from "../types";
 
 export function useInsuranceList(query: InsuranceMembershipQuery = {}) {
-  return useQuery(insuranceKeys.list(query), ({ signal }) =>
+  const viewer = useAuthStore((state) => state.user);
+  return useQuery(insuranceKeys.list(query, viewer), ({ signal }) =>
     InsuranceAPI.getAll(query, signal),
+  );
+}
+
+export function useInsuranceCoverageSummary(query: InsuranceMembershipFilters) {
+  return useQuery(insuranceKeys.coverageSummary(query), ({ signal }) =>
+    InsuranceAPI.getCoverageSummary(query, signal),
+  );
+}
+
+export function useInsuranceMemberStatus(memberId: string) {
+  const viewer = useAuthStore((state) => state.user);
+  return useQuery(insuranceKeys.memberStatus(memberId, viewer), ({ signal }) =>
+    InsuranceAPI.getMemberStatus(memberId, signal),
   );
 }
 
@@ -63,7 +77,7 @@ export function useInsuranceRequests(
 }
 
 export function useInsuranceRequestMembers(
-  query: InsuranceBorrowerQuery = {},
+  query: InsuranceRequestMemberQuery = {},
   enabled = true,
 ) {
   const viewer = useAuthStore((state) => state.user);
@@ -107,6 +121,8 @@ export function useApproveInsuranceRequest() {
         insuranceKeys.membershipLists,
         insuranceKeys.memberTerms(memberId),
         insuranceKeys.premiumSummaries,
+        insuranceKeys.coverageSummaries,
+        [...insuranceKeys.memberStatuses, memberId],
         insuranceKeys.reloanReminders,
       ]),
   });

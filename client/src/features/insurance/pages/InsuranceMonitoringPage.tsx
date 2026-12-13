@@ -1,9 +1,11 @@
 import { useEffect, useState } from "react";
 import { useQuery } from "react-query";
+import HistoryIcon from "@mui/icons-material/History";
 import {
   Alert,
   Box,
   Button,
+  CardActionArea,
   Dialog,
   DialogActions,
   DialogContent,
@@ -12,6 +14,7 @@ import {
   MenuItem,
   Pagination,
   Paper,
+  Snackbar,
   Table,
   TableBody,
   TableCell,
@@ -25,21 +28,26 @@ import RequestErrorAlert from "@components/common/RequestErrorAlert";
 import DashboardLayout from "@components/layout/PrivateLayout";
 import { CentersAPI } from "@features/centers/api";
 import { centerKeys } from "@features/centers/hooks/useCenters";
+import { canSubmitInsuranceRequests } from "@features/auth/access";
+import { useAuthStore } from "@features/auth/authStore";
 import { getApiErrorMessage } from "@utils/apiError";
+import InsuranceCoverageStatus from "../components/InsuranceCoverageStatus";
+import InsuranceMemberStatusDialog from "../components/InsuranceMemberStatusDialog";
 import { InsuranceCoverageProofButton } from "../components/InsuranceCoverageProof";
+import { InsuranceRequestSubmitDialog } from "../components/InsuranceRequestSubmitDialog";
 import {
   InsuranceListPagination,
   InsuranceSortHeader,
-  InsuranceStatusChip,
   InsuranceTableHead,
 } from "../components/InsuranceListControls";
 import {
+  useInsuranceCoverageSummary,
   useInsuranceList,
   useInsurancePremiumSummary,
   useInsuranceTerms,
 } from "../hooks/useInsurance";
 import type {
-  InsuranceCoverageStatus,
+  InsuranceCoverageFilter,
   InsuranceCoverageTerm,
   InsuranceMembership,
   InsuranceMembershipSortField,
@@ -47,12 +55,40 @@ import type {
 } from "../types";
 
 const PAGE_SIZE = 10;
-const coverageStatusColors = {
-  Active: "success",
-  Upcoming: "info",
-  Expired: "error",
-  Suspended: "default",
-} as const satisfies Record<InsuranceCoverageStatus, string>;
+const rowActionSx = {
+  px: 0.75,
+  py: 0,
+  minHeight: 32,
+  minWidth: 0,
+  whiteSpace: "nowrap",
+  "@media (min-width: 1400px)": { px: 1 },
+  "&.Mui-focusVisible": { outline: "2px solid", outlineColor: "primary.main" },
+};
+const coverageOptions = [
+  {
+    value: "covered",
+    label: "Covered now",
+    detail: "Includes expiring soon",
+    color: "success.dark",
+  },
+  {
+    value: "expiringSoon",
+    label: "Expiring soon",
+    detail: "Fewer than 60 days left",
+    color: "warning.dark",
+  },
+  {
+    value: "expired",
+    label: "Expired",
+    detail: "Past the valid-until date",
+    color: "error.dark",
+  },
+] as const satisfies ReadonlyArray<{
+  value: InsuranceCoverageFilter;
+  label: string;
+  detail: string;
+  color: string;
+}>;
 const currency = new Intl.NumberFormat("en-PH", {
   style: "currency",
   currency: "PHP",
@@ -72,14 +108,22 @@ function formatPremiumTotal(value: string) {
     .join("");
 }
 
-function CoverageTermCells({ term }: { term: InsuranceCoverageTerm | null }) {
+function CoverageTermCells({
+  term,
+  showPayment = true,
+}: {
+  term: InsuranceCoverageTerm | null;
+  showPayment?: boolean;
+}) {
   return (
     <>
-      <TableCell align="right" sx={{ fontVariantNumeric: "tabular-nums" }}>
-        {term?.recordedPremium != null
-          ? currency.format(Number(term.recordedPremium))
-          : "—"}
-      </TableCell>
+      {showPayment && (
+        <TableCell align="right" sx={{ fontVariantNumeric: "tabular-nums" }}>
+          {term?.recordedPremium != null
+            ? currency.format(Number(term.recordedPremium))
+            : "—"}
+        </TableCell>
+      )}
       <TableCell sx={{ whiteSpace: "nowrap" }}>
         {term ? date.format(new Date(term.enrolledOn)) : "—"}
       </TableCell>
@@ -90,27 +134,15 @@ function CoverageTermCells({ term }: { term: InsuranceCoverageTerm | null }) {
   );
 }
 
-function CoverageStatusCell({ term }: { term: InsuranceCoverageTerm | null }) {
-  const status = term?.status;
-  const expiring = term?.showRenewalReminder;
-  const color = status ? coverageStatusColors[status] : "default";
-
-  return (
-    <TableCell>
-      <InsuranceStatusChip
-        label={expiring ? "Expiring soon" : (status ?? "No coverage recorded")}
-        color={expiring ? "warning" : color}
-      />
-      {status === "Suspended" && term?.suspendedOn && (
-        <Typography variant="caption" display="block" color="text.secondary">
-          {date.format(new Date(term.suspendedOn))}
-        </Typography>
-      )}
-    </TableCell>
-  );
-}
-
 export default function InsuranceMonitoringPage() {
+  const role = useAuthStore((state) => state.user?.role);
+  const canViewPayments = role === "admin" || role === "manager";
+  const canSubmitRenewal = canSubmitInsuranceRequests(role);
+  const showActions = canViewPayments || canSubmitRenewal;
+  const [coverage, setCoverage] = useState<InsuranceCoverageFilter | "">("");
+  const [statusMember, setStatusMember] = useState<InsuranceMembership | null>(
+    null,
+  );
   const [search, setSearch] = useState("");
   const [debouncedSearch, setDebouncedSearch] = useState("");
   const [centerId, setCenterId] = useState("");
@@ -125,6 +157,9 @@ export default function InsuranceMonitoringPage() {
   const [historyPage, setHistoryPage] = useState(1);
   const [selectedRecord, setSelectedRecord] =
     useState<InsuranceMembership | null>(null);
+  const [renewalRecord, setRenewalRecord] =
+    useState<InsuranceMembership | null>(null);
+  const [renewalSubmitted, setRenewalSubmitted] = useState(false);
 
   const searchTerm = search.trim();
   useEffect(() => {
@@ -148,20 +183,27 @@ export default function InsuranceMonitoringPage() {
   const recordsQuery = useInsuranceList({
     ...filters,
     ...sort,
+    coverage: coverage || undefined,
     page,
     limit: pageSize,
   });
-  const premiumSummaryQuery = useInsurancePremiumSummary(filters);
+  const coverageSummary = useInsuranceCoverageSummary(filters);
+  const premiumSummaryQuery = useInsurancePremiumSummary(
+    filters,
+    canViewPayments,
+  );
   const historyQuery = useInsuranceTerms(
     selectedRecord?.memberId,
-    selectedRecord !== null,
+    canViewPayments && selectedRecord !== null,
     {
       page: historyPage,
       limit: PAGE_SIZE,
     },
   );
   const records = recordsQuery.isError ? undefined : recordsQuery.data;
-  const history = historyQuery.isError ? undefined : historyQuery.data;
+  const history =
+    canViewPayments && !historyQuery.isError ? historyQuery.data : undefined;
+  const tableColumns = 6 + Number(canViewPayments) + Number(showActions);
   const lastPage = records?.totalPages;
   useEffect(() => {
     if (lastPage !== undefined && page > lastPage) setPage(lastPage);
@@ -172,6 +214,14 @@ export default function InsuranceMonitoringPage() {
   ) => {
     setSort(nextSort);
     setPage(1);
+  };
+
+  const selectCoverage = (value: InsuranceCoverageFilter | "") => {
+    setCoverage(value);
+    setPage(1);
+    if (value === "expiringSoon") {
+      setSort({ sortBy: "validUntil", sortDirection: "asc" });
+    }
   };
 
   const openHistory = (record: InsuranceMembership) => {
@@ -228,6 +278,26 @@ export default function InsuranceMonitoringPage() {
             </MenuItem>
           ))}
         </TextField>
+        <TextField
+          id="insurance-status-filter"
+          size="small"
+          select
+          label="Coverage status"
+          SelectProps={{ displayEmpty: true }}
+          InputLabelProps={{ shrink: true }}
+          value={coverage}
+          onChange={(event) =>
+            selectCoverage(event.target.value as InsuranceCoverageFilter | "")
+          }
+          sx={{ width: { xs: "100%", sm: 185 } }}
+        >
+          <MenuItem value="">All coverage</MenuItem>
+          {coverageOptions.map(({ value, label }) => (
+            <MenuItem key={value} value={value}>
+              {label}
+            </MenuItem>
+          ))}
+        </TextField>
       </Box>
 
       {centersQuery.isError && (
@@ -249,28 +319,96 @@ export default function InsuranceMonitoringPage() {
         </Alert>
       )}
 
-      {premiumSummaryQuery.isError ? (
+      {coverageSummary.isError && (
+        <RequestErrorAlert
+          message={`Unable to load coverage totals. ${getApiErrorMessage(coverageSummary.error)}`}
+          onRetry={() => coverageSummary.refetch()}
+        />
+      )}
+      {canViewPayments && premiumSummaryQuery.isError && (
         <RequestErrorAlert
           message={`Unable to load the total for recorded insurance payments. ${getApiErrorMessage(premiumSummaryQuery.error)}`}
           onRetry={() => premiumSummaryQuery.refetch()}
         />
-      ) : premiumSummaryQuery.data ? (
-        <Typography variant="body2" sx={{ mb: 1 }}>
-          Total recorded insurance payments for matching records{" "}
-          <Box component="strong">
-            {formatPremiumTotal(premiumSummaryQuery.data.totalRecordedPremium)}
-          </Box>
-        </Typography>
-      ) : (
-        <Typography
-          role="status"
-          variant="body2"
-          color="text.secondary"
-          sx={{ mb: 1 }}
-        >
-          Loading total recorded insurance payments…
-        </Typography>
       )}
+      <Box
+        component="section"
+        aria-label="Coverage summary for matching members"
+        sx={{
+          display: "grid",
+          gridTemplateColumns: {
+            xs: "repeat(2, minmax(0, 1fr))",
+            lg: `repeat(${canViewPayments ? 4 : 3}, minmax(0, 1fr))`,
+          },
+          gap: { xs: 1, sm: 2 },
+          mb: 2,
+        }}
+      >
+        {coverageOptions.map(({ value, label, detail, color }) => (
+          <Paper
+            key={value}
+            variant="outlined"
+            sx={{
+              borderColor: coverage === value ? "primary.main" : "divider",
+            }}
+          >
+            <CardActionArea
+              aria-pressed={coverage === value}
+              onClick={() => selectCoverage(coverage === value ? "" : value)}
+              sx={{
+                p: { xs: 1.5, sm: 2 },
+                height: "100%",
+                borderRadius: "inherit",
+                display: "flex",
+                flexDirection: "column",
+                alignItems: "flex-start",
+                justifyContent: "flex-start",
+              }}
+            >
+              <Typography variant="body2" fontWeight={600}>
+                {label}
+              </Typography>
+              <Typography
+                variant="h5"
+                component="p"
+                color={color}
+                sx={{ my: 0.25, fontVariantNumeric: "tabular-nums" }}
+              >
+                {coverageSummary.data?.[value].toLocaleString() ?? "—"}
+              </Typography>
+              <Typography variant="caption" color="text.secondary">
+                {detail}
+              </Typography>
+            </CardActionArea>
+          </Paper>
+        ))}
+        {canViewPayments && (
+          <Paper variant="outlined" sx={{ p: { xs: 1.5, sm: 2 } }}>
+            <Typography variant="body2" fontWeight={600}>
+              Recorded insurance payments
+            </Typography>
+            <Typography
+              variant="h5"
+              component="p"
+              color="primary.main"
+              sx={{
+                my: 0.25,
+                fontVariantNumeric: "tabular-nums",
+                overflowWrap: "anywhere",
+              }}
+            >
+              {premiumSummaryQuery.data
+                ? formatPremiumTotal(
+                    premiumSummaryQuery.data.totalRecordedPremium,
+                  )
+                : "—"}
+            </Typography>
+            <Typography variant="caption" color="text.secondary">
+              All terms for matching members
+            </Typography>
+          </Paper>
+        )}
+      </Box>
 
       {records && (
         <Typography variant="body2" color="text.secondary" sx={{ mb: 1 }}>
@@ -286,13 +424,42 @@ export default function InsuranceMonitoringPage() {
         />
       ) : (
         <Paper variant="outlined" sx={{ overflow: "hidden" }}>
-          <TableContainer>
+          <TableContainer
+            role="region"
+            aria-label="Insurance records table"
+            tabIndex={0}
+            sx={{
+              maxWidth: "100%",
+              overflowX: "auto",
+              "&:focus-visible": {
+                outline: "2px solid",
+                outlineColor: "primary.main",
+                outlineOffset: -2,
+              },
+            }}
+          >
             <Table
               size="small"
               aria-label="Insurance records"
               sx={{
-                minWidth: 960,
-                "& .MuiTableCell-root": { px: 1.5 },
+                minWidth: canViewPayments ? 920 : 740,
+                "& .MuiTableCell-root": {
+                  px: 1,
+                  verticalAlign: "middle",
+                  "@media (min-width: 1400px)": { px: 1.5 },
+                },
+                "& .MuiTableBody-root .MuiTableRow-root": { height: 64 },
+                "& .MuiTableBody-root .MuiTableCell-root": { py: 1.25 },
+                "& .MuiTableHead-root .MuiTableCell-head": {
+                  whiteSpace: "normal",
+                  lineHeight: 1.4,
+                },
+                "& .MuiTableSortLabel-icon": { flexShrink: 0 },
+                "& .MuiTableSortLabel-root.Mui-focusVisible": {
+                  outline: "2px solid",
+                  outlineColor: "primary.main",
+                  outlineOffset: 2,
+                },
               }}
             >
               <InsuranceTableHead>
@@ -315,7 +482,9 @@ export default function InsuranceMonitoringPage() {
                   sort={sort}
                   onSort={changeSort}
                 />
-                <TableCell align="right">Recorded payment</TableCell>
+                {canViewPayments && (
+                  <TableCell align="right">Recorded payment</TableCell>
+                )}
                 <InsuranceSortHeader
                   label="Enrollment date"
                   field="enrolledOn"
@@ -328,7 +497,11 @@ export default function InsuranceMonitoringPage() {
                   sort={sort}
                   onSort={changeSort}
                 />
-                <TableCell align="right">History</TableCell>
+                {showActions && (
+                  <TableCell align="right" scope="col" sx={{ width: "1%" }}>
+                    Actions
+                  </TableCell>
+                )}
               </InsuranceTableHead>
               <TableBody>
                 {records?.items.map((record) => (
@@ -336,35 +509,93 @@ export default function InsuranceMonitoringPage() {
                     <TableCell
                       component="th"
                       scope="row"
-                      sx={{ fontWeight: 600, minWidth: 140 }}
+                      sx={{ fontWeight: 600, minWidth: 120 }}
                     >
-                      {record.borrowerName}
+                      <Button
+                        size="small"
+                        onClick={() => setStatusMember(record)}
+                        sx={{
+                          p: 0,
+                          minWidth: 0,
+                          textAlign: "left",
+                          overflowWrap: "anywhere",
+                        }}
+                      >
+                        {record.borrowerName}
+                      </Button>
                     </TableCell>
-                    <CoverageStatusCell term={record.latestTerm} />
-                    <TableCell>{record.centerName ?? "Unassigned"}</TableCell>
+                    <TableCell>
+                      <InsuranceCoverageStatus
+                        term={record.latestTerm}
+                        asOf={records.asOf}
+                      />
+                    </TableCell>
+                    <TableCell sx={{ minWidth: 80, overflowWrap: "anywhere" }}>
+                      {record.centerName ?? "Unassigned"}
+                    </TableCell>
                     <TableCell
                       sx={{
-                        whiteSpace: "nowrap",
+                        minWidth: 132,
+                        overflowWrap: "anywhere",
                         fontVariantNumeric: "tabular-nums",
                       }}
                     >
                       {record.membershipNumber}
                     </TableCell>
-                    <CoverageTermCells term={record.latestTerm} />
-                    <TableCell align="right" sx={{ whiteSpace: "nowrap" }}>
-                      <Button
-                        size="small"
-                        aria-label={`View history for ${record.borrowerName}`}
-                        onClick={() => openHistory(record)}
-                      >
-                        View history
-                      </Button>
-                    </TableCell>
+                    <CoverageTermCells
+                      term={record.latestTerm}
+                      showPayment={canViewPayments}
+                    />
+                    {showActions && (
+                      <TableCell align="right">
+                        <Box
+                          sx={{
+                            display: "flex",
+                            alignItems: "center",
+                            justifyContent: "flex-end",
+                            gap: 0.75,
+                          }}
+                        >
+                          {canSubmitRenewal &&
+                            record.latestTerm?.showRenewalReminder && (
+                              <Button
+                                size="small"
+                                variant="outlined"
+                                aria-label={`Request renewal for ${record.borrowerName}`}
+                                onClick={() => setRenewalRecord(record)}
+                                sx={rowActionSx}
+                              >
+                                Request renewal
+                              </Button>
+                            )}
+                          {canViewPayments && (
+                            <Button
+                              size="small"
+                              startIcon={<HistoryIcon />}
+                              aria-label={`View insurance history for ${record.borrowerName}`}
+                              onClick={() => openHistory(record)}
+                              sx={rowActionSx}
+                            >
+                              History
+                            </Button>
+                          )}
+                          {!canViewPayments &&
+                            !record.latestTerm?.showRenewalReminder && (
+                              <Typography
+                                component="span"
+                                color="text.secondary"
+                              >
+                                —
+                              </Typography>
+                            )}
+                        </Box>
+                      </TableCell>
+                    )}
                   </TableRow>
                 ))}
                 {recordsQuery.isLoading && (
                   <TableRow>
-                    <TableCell align="center" colSpan={8}>
+                    <TableCell align="center" colSpan={tableColumns}>
                       <Typography role="status">
                         Loading insurance records…
                       </Typography>
@@ -373,10 +604,12 @@ export default function InsuranceMonitoringPage() {
                 )}
                 {records?.items.length === 0 && (
                   <TableRow>
-                    <TableCell align="center" colSpan={8}>
-                      {debouncedSearch || centerId
-                        ? "No matching insurance records."
-                        : "No insurance records."}
+                    <TableCell align="center" colSpan={tableColumns}>
+                      {coverage === "expiringSoon"
+                        ? "No matching coverage is expiring soon."
+                        : debouncedSearch || centerId || coverage
+                          ? "No matching insurance records."
+                          : "No insurance records."}
                     </TableCell>
                   </TableRow>
                 )}
@@ -398,8 +631,39 @@ export default function InsuranceMonitoringPage() {
         </Paper>
       )}
 
+      {statusMember && (
+        <InsuranceMemberStatusDialog
+          memberId={statusMember.memberId}
+          borrowerName={statusMember.borrowerName}
+          onClose={() => setStatusMember(null)}
+        />
+      )}
+
+      {canSubmitRenewal && renewalRecord?.latestTerm && (
+        <InsuranceRequestSubmitDialog
+          renewalTarget={{
+            memberId: renewalRecord.memberId,
+            termId: renewalRecord.latestTerm.id,
+          }}
+          onClose={() => setRenewalRecord(null)}
+          onSubmitted={() => {
+            setRenewalRecord(null);
+            setRenewalSubmitted(true);
+          }}
+        />
+      )}
+      <Snackbar
+        open={renewalSubmitted}
+        autoHideDuration={5000}
+        onClose={() => setRenewalSubmitted(false)}
+      >
+        <Alert severity="success" onClose={() => setRenewalSubmitted(false)}>
+          Renewal request submitted for confirmation.
+        </Alert>
+      </Snackbar>
+
       <Dialog
-        open={selectedRecord !== null}
+        open={canViewPayments && selectedRecord !== null}
         onClose={closeHistory}
         maxWidth="md"
         fullWidth
@@ -449,7 +713,9 @@ export default function InsuranceMonitoringPage() {
                   {history.items.map((term) => (
                     <TableRow key={term.id}>
                       <CoverageTermCells term={term} />
-                      <CoverageStatusCell term={term} />
+                      <TableCell>
+                        <InsuranceCoverageStatus term={term} />
+                      </TableCell>
                       <TableCell align="right">
                         <InsuranceCoverageProofButton
                           borrowerName={selectedRecord.borrowerName}

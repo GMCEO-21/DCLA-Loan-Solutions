@@ -56,10 +56,9 @@ describe("AppRouter public routes", () => {
       "href",
       "https://dclasolutions.com/",
     );
-    expect(document.getElementById("dcla-home-structured-data")).toHaveAttribute(
-      "type",
-      "application/ld+json",
-    );
+    expect(
+      document.getElementById("dcla-home-structured-data"),
+    ).toHaveAttribute("type", "application/ld+json");
   });
 
   it("preserves the existing login route for signed-out visitors", async () => {
@@ -121,20 +120,20 @@ describe("AppRouter public routes", () => {
     },
   );
 
-  it("keeps an authenticated cashier out of the management-only monitoring route", async () => {
+  it("keeps a loan processor out of insurance requests", async () => {
     useAuthStore.setState({
       token: "access-token",
       user: {
-        id: "cashier-1",
-        email: "cashier@dcla.test",
+        id: "ao-1",
+        email: "ao@dcla.test",
         firstName: "Fixture",
-        lastName: "Cashier",
-        role: "cashier",
+        lastName: "Account Officer",
+        role: "loan processor",
       },
       isAuthenticated: true,
       isInitialized: true,
     });
-    renderRoute("/insurance-monitoring");
+    renderRoute("/insurance-requests");
     expect(await screen.findByText("Access Restricted")).toBeInTheDocument();
     expect(document.querySelector('meta[name="robots"]')).toHaveAttribute(
       "content",
