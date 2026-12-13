@@ -32,9 +32,11 @@ import {
   Business as BusinessIcon,
   ReceiptLong as ReceiptLongIcon,
   Savings as SavingsIcon,
+  HealthAndSafety as InsuranceIcon,
   Close,
 } from "@mui/icons-material";
 import type { MemberCardsProps, Member } from "../types";
+import InsuranceMemberStatusDialog from "@features/insurance/components/InsuranceMemberStatusDialog";
 
 const getInitials = (firstName: string, lastName: string) =>
   `${firstName[0] ?? ""}${lastName[0] ?? ""}`.toUpperCase();
@@ -62,6 +64,7 @@ export default function MemberCards({
     member: null,
   });
   const [deleting, setDeleting] = useState(false);
+  const [insuranceMember, setInsuranceMember] = useState<Member | null>(null);
   const [menuAnchor, setMenuAnchor] = useState<{
     element: HTMLElement | null;
     member: Member | null;
@@ -398,6 +401,17 @@ export default function MemberCards({
         }}
       >
         <MenuItem
+          onClick={() => {
+            setInsuranceMember(menuAnchor.member);
+            handleMenuClose();
+          }}
+        >
+          <ListItemIcon>
+            <InsuranceIcon fontSize="small" color="primary" />
+          </ListItemIcon>
+          <ListItemText primary="View insurance status" />
+        </MenuItem>
+        <MenuItem
           onClick={() => handleEditClick(menuAnchor.member!)}
           sx={{
             py: 1.5,
@@ -436,6 +450,14 @@ export default function MemberCards({
           />
         </MenuItem>
       </Menu>
+
+      {insuranceMember && (
+        <InsuranceMemberStatusDialog
+          memberId={insuranceMember.id}
+          borrowerName={`${insuranceMember.firstName} ${insuranceMember.lastName}`}
+          onClose={() => setInsuranceMember(null)}
+        />
+      )}
 
       {/* Delete Confirmation Dialog */}
       <Dialog

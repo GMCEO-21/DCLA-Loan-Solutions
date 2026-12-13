@@ -2,6 +2,9 @@ const COVERAGE_DAYS = 180;
 const RENEWAL_REMINDER_DAYS = 60;
 const MILLISECONDS_PER_DAY = 86_400_000;
 
+export function getCoverageDaysRemaining(validUntil: string, asOf: string) {
+  return (Date.parse(validUntil) - Date.parse(asOf)) / MILLISECONDS_PER_DAY;
+}
 export type CoverageDates = {
   enrolledOn: string;
   validUntil: string;
@@ -36,8 +39,7 @@ export function getCoverageState(term: CoverageDates, asOf: string) {
     return { status: "Expired", showRenewalReminder: false } as const;
   }
 
-  const daysRemaining =
-    (Date.parse(term.validUntil) - Date.parse(asOf)) / MILLISECONDS_PER_DAY;
+  const daysRemaining = getCoverageDaysRemaining(term.validUntil, asOf);
 
   return {
     status: "Active",

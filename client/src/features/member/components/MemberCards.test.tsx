@@ -1,4 +1,5 @@
 import { fireEvent, render, screen } from "@testing-library/react";
+import { useInsuranceMemberStatus } from "@features/insurance/hooks/useInsurance";
 import { describe, expect, it, vi } from "vitest";
 import MemberCards from "./MemberCards";
 import type { Member } from "../types";
@@ -14,7 +15,13 @@ vi.mock("@mui/icons-material", () => ({
   Business: () => null,
   ReceiptLong: () => null,
   Savings: () => null,
+  HealthAndSafety: () => null,
   Close: () => null,
+}));
+vi.mock("@features/insurance/hooks/useInsurance", () => ({
+  useInsuranceMemberStatus: vi.fn(() => ({
+    data: { asOf: "2026-12-12", membershipNumber: null, term: null },
+  })),
 }));
 
 const member = {
@@ -85,5 +92,22 @@ describe("MemberCards savings entry point", () => {
     expect(
       screen.queryByRole("button", { name: "Savings" }),
     ).not.toBeInTheDocument();
+  });
+
+  it("opens the selected member's insurance status from their actions", async () => {
+    render(
+      <MemberCards members={[member]} onEdit={vi.fn()} onDelete={vi.fn()} />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: /Open actions/ }));
+    fireEvent.click(
+      screen.getByRole("menuitem", { name: "View insurance status" }),
+    );
+
+    expect(
+      await screen.findByRole("dialog", { name: "Insurance status" }),
+    ).toBeVisible();
+    expect(screen.getByText("No coverage recorded")).toBeVisible();
+    expect(useInsuranceMemberStatus).toHaveBeenCalledWith(member.id);
   });
 });

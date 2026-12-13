@@ -21,6 +21,8 @@ export const MONITORING_SORT_FIELDS = [
 ] as const;
 
 export const INSURANCE_SORT_DIRECTIONS = ['asc', 'desc'] as const;
+const COVERAGE_FILTERS = ['covered', 'expiringSoon', 'expired'] as const;
+export type InsuranceCoverageFilter = (typeof COVERAGE_FILTERS)[number];
 export type InsuranceSortDirection = (typeof INSURANCE_SORT_DIRECTIONS)[number];
 
 export class InsurancePageQueryDto {
@@ -53,6 +55,10 @@ export class FindInsuranceQueryDto extends InsurancePageQueryDto {
 }
 
 export class FindInsuranceMonitoringQueryDto extends FindInsuranceQueryDto {
+  @IsOptional()
+  @IsIn(COVERAGE_FILTERS)
+  coverage?: InsuranceCoverageFilter;
+
   @IsOptional()
   @IsIn(MONITORING_SORT_FIELDS)
   sortBy?: (typeof MONITORING_SORT_FIELDS)[number];

@@ -12,9 +12,9 @@ import {
 } from '@nestjs/common';
 import { ROLE, type RoleName } from '../auth/roles.constants';
 import { Roles } from '../auth/roles.decorator';
-import { FindInsuranceQueryDto } from './dto/find-insurance-query.dto';
 import {
   DecideInsuranceRequestDto,
+  FindInsuranceRequestMembersQueryDto,
   FindInsuranceRequestsQueryDto,
   SubmitInsuranceRequestDto,
 } from './dto/insurance-requests.dto';
@@ -57,7 +57,7 @@ export class InsuranceRequestsController {
 
   @Roles(ROLE.Cashier)
   @Get('members')
-  findMembers(@Query() query: FindInsuranceQueryDto) {
+  findMembers(@Query() query: FindInsuranceRequestMembersQueryDto) {
     return this.queries.findMembers(query);
   }
 

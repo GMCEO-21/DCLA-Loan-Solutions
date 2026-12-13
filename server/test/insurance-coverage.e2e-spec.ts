@@ -494,13 +494,106 @@ describeWithPostgres('Insurance coverage against isolated PostgreSQL', () => {
     await get(termPath(), ROLE.Admin).expect(200);
   });
 
-  it.each([ROLE.Cashier, ROLE.LoanProcessor, ROLE.SuperAdmin])(
-    'denies both routes for the %s role',
+  it.each([ROLE.Cashier, ROLE.LoanProcessor])(
+    'allows %s to read coverage status while protecting insurance payments and history',
     async (role) => {
-      await get(listPath, role).expect(403);
+      await get(listPath, role)
+        .query({ search: 'INS-0104' })
+        .expect(200)
+        .expect(({ body }) => {
+          expect(body).toMatchObject({
+            items: [
+              {
+                ...memberRow,
+                latestTerm: { ...latestTerm, recordedPremium: null },
+              },
+            ],
+          });
+        });
+      await get(`${listPath}/${memberId}/status`, role).expect(200, {
+        asOf,
+        membershipNumber: memberRow.membershipNumber,
+        term: { ...latestTerm, recordedPremium: null },
+      });
+      await get(`${listPath}/${uninsuredMemberId}/status`, role).expect(200, {
+        asOf,
+        membershipNumber: null,
+        term: null,
+      });
+      await get(`${listPath}/premium-summary`, role).expect(403);
       await get(termPath(), role).expect(403);
     },
   );
+
+  it('denies operational insurance access to superadmin', async () => {
+    await get(listPath, ROLE.SuperAdmin).expect(403);
+    await get(`${listPath}/coverage-summary`, ROLE.SuperAdmin).expect(403);
+    await get(`${listPath}/${memberId}/status`, ROLE.SuperAdmin).expect(403);
+  });
+
+  it('counts matching coverage and orders the full expiry queue before paging', async () => {
+    const sameDayId = randomUUID();
+    const expiredId = randomUUID();
+    const futureId = randomUUID();
+    try {
+      await insertTerm({
+        id: sameDayId,
+        borrowerId: otherMemberId,
+        validUntil: asOf,
+      });
+      await insertTerm({
+        id: expiredId,
+        borrowerId: unassignedMemberId,
+        validUntil: '2027-04-05',
+      });
+      await insertTerm({
+        id: futureId,
+        enrolledOn: '2027-06-05',
+        validUntil: '2027-12-02',
+      });
+      await get(`${listPath}/coverage-summary`, ROLE.Cashier).expect(200, {
+        covered: 2,
+        expiringSoon: 2,
+        expired: 1,
+      });
+      await get(`${listPath}/coverage-summary`)
+        .query({ centerId, search: 'INS-0104' })
+        .expect(200, {
+          covered: 1,
+          expiringSoon: 1,
+          expired: 0,
+        });
+      await get(listPath)
+        .query({ coverage: 'expiringSoon', limit: 1 })
+        .expect(200)
+        .expect(({ body }) => {
+          expect(body).toMatchObject({
+            total: 2,
+            items: [{ memberId: otherMemberId }],
+          });
+        });
+      await get(listPath)
+        .query({ coverage: 'expiringSoon', limit: 1, page: 2 })
+        .expect(200)
+        .expect(({ body }) => {
+          expect(body).toMatchObject({ total: 2, items: [memberRow] });
+        });
+      await get(listPath)
+        .query({ coverage: 'expired' })
+        .expect(200)
+        .expect(({ body }) => {
+          expect(body).toMatchObject({
+            total: 1,
+            items: [{ memberId: unassignedMemberId }],
+          });
+        });
+      await get(listPath).query({ coverage: 'unknown' }).expect(400);
+    } finally {
+      await dataSource
+        .getRepository(InsuranceCoverageTerm)
+        .delete([sameDayId, expiredId, futureId]);
+    }
+  });
 
   describe('reloan insurance reminder', () => {
     const activeLoanId = randomUUID();

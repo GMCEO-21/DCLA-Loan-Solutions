@@ -17,15 +17,17 @@ import type { InsurancePagedResult, InsuranceSort } from "../types";
 export function InsuranceStatusChip({
   label,
   color,
+  variant = "outlined",
 }: {
   label: string;
   color: "default" | "success" | "warning" | "error" | "info";
+  variant?: "outlined" | "filled";
 }) {
   return (
     <Chip
       label={label}
       color={color}
-      variant="outlined"
+      variant={variant}
       size="small"
       sx={(theme) => ({
         color: "text.primary",
