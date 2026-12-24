@@ -225,7 +225,7 @@ export function MembersTable({
           const balance = hasSingleActiveLoan
             ? Number(activeLoan?.balance ?? 0)
             : Number(member.totalBalance ?? 0);
-          const canPostPayment = hasSingleActiveLoan && balance > 0;
+          const canOpenPayment = hasSingleActiveLoan;
           const canPostSavings = hasSingleActiveLoan;
           const paymentTooltip =
             activeLoans.length > 1
@@ -426,7 +426,7 @@ export function MembersTable({
                           size="small"
                           startIcon={<Payment />}
                           onClick={() => onOpenPaymentDialog(member)}
-                          disabled={!canPostPayment}
+                          disabled={!canOpenPayment}
                           sx={{
                             minWidth: 98,
                             minHeight: 44,

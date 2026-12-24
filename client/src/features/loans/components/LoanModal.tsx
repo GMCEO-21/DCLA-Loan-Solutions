@@ -46,6 +46,7 @@ import type {
 import type { Member } from "@features/member/types";
 import { LoansAPI } from "../api";
 import LoanForm from "./LoanForm";
+import LoanBalanceBreakdown from "./LoanBalanceBreakdown";
 import {
   calculateLoanDetails,
   formatCurrency,
@@ -233,7 +234,7 @@ export default function LoanModal({
       monthlyInterestRate,
     );
     return calc.weeklyPaymentAmount;
-  }, [activeLoan?.principalAmount, termValue, monthlyInterestRate]);
+  }, [activeLoan, termValue, monthlyInterestRate]);
   const isSameTerm = activeLoan
     ? termValue === (activeLoan.termWeeks as 4 | 8 | 12 | 24) &&
       (termValue !== 24 ||
@@ -735,6 +736,13 @@ export default function LoanModal({
                   </Typography>
                 </Box>
 
+                <Box sx={{ mb: 3 }}>
+                  <LoanBalanceBreakdown
+                    summary={activeLoan.balanceSummary}
+                    fallbackBalance={activeLoan.balance}
+                  />
+                </Box>
+
                 <Grid container spacing={2}>
                   <Grid item xs={12} sm={6} md={4}>
                     <Box
@@ -952,6 +960,7 @@ export default function LoanModal({
                       >
                         <Box>
                           <Typography
+                            component="div"
                             variant="body1"
                             sx={{ fontWeight: 600, color: "#1e293b" }}
                           >
@@ -1129,7 +1138,7 @@ export default function LoanModal({
               }}
             >
               <Grid container spacing={2}>
-                <Grid item xs={12} sm={6} md={3}>
+                <Grid item xs={12} sm={6} md={4}>
                   <Typography variant="caption" color="text.secondary">
                     Principal
                   </Typography>
@@ -1137,7 +1146,7 @@ export default function LoanModal({
                     {formatCurrency(historyLoan.principalAmount)}
                   </Typography>
                 </Grid>
-                <Grid item xs={12} sm={6} md={3}>
+                <Grid item xs={12} sm={6} md={4}>
                   <Typography variant="caption" color="text.secondary">
                     Weekly Payment
                   </Typography>
@@ -1145,7 +1154,7 @@ export default function LoanModal({
                     {formatCurrency(historyLoan.weeklyPaymentAmount)}
                   </Typography>
                 </Grid>
-                <Grid item xs={12} sm={6} md={3}>
+                <Grid item xs={12} sm={6} md={4}>
                   <Typography variant="caption" color="text.secondary">
                     Amount Paid
                   </Typography>
@@ -1153,15 +1162,16 @@ export default function LoanModal({
                     {formatCurrency(historyLoan.amountPaid)}
                   </Typography>
                 </Grid>
-                <Grid item xs={12} sm={6} md={3}>
-                  <Typography variant="caption" color="text.secondary">
-                    Remaining Balance
-                  </Typography>
-                  <Typography variant="body1" sx={{ fontWeight: 700 }}>
-                    {formatCurrency(historyLoan.balance)}
-                  </Typography>
-                </Grid>
               </Grid>
+              <Box sx={{ mt: 2 }}>
+                <LoanBalanceBreakdown
+                  summary={
+                    historyCharges?.balanceSummary ?? historyLoan.balanceSummary
+                  }
+                  fallbackBalance={historyLoan.balance}
+                  loading={historyLoading}
+                />
+              </Box>
             </Paper>
           )}
 

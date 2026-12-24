@@ -57,6 +57,7 @@ import type { SmsEligibilityItem } from "@features/notifications/types";
 import { shouldOfferRepaymentSms } from "@features/notifications/eligibility";
 import { canManageSavings as roleCanManageSavings } from "@features/auth/access";
 import SavingsDepositDialog from "@features/savings/components/SavingsDepositDialog";
+import { formatCurrency as formatLoanCurrency } from "@features/loans/utils/loanCalculations";
 
 type MemberLoan = MemberWithLoans["loans"][number] & {
   weeksPaid?: number;
@@ -1010,7 +1011,7 @@ export default function CollectionDetailsModal({
         member={selectedMember}
         onClose={handleClosePaymentDialog}
         onSuccess={handlePaymentSuccess}
-        formatCurrency={formatCurrency}
+        formatCurrency={formatLoanCurrency}
         centerId={collectionGroup.centerId}
         collectionDate={collectionGroup.collectionDate}
       />

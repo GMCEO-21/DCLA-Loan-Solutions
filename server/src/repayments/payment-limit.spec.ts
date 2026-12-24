@@ -85,6 +85,32 @@ describe('Cashier payment limits', () => {
     expect(calculatePaymentLimit(enrolled, [], charges)).toMatchObject({
       chargesOutstanding: 75,
       maximumCashAmount: 525,
+      balanceSummary: {
+        eligible: true,
+        loanBalance: 450,
+        penaltyAccrued: 100,
+        penaltyOutstanding: 50,
+        pastDueInterestOutstanding: 25,
+        totalPayable: 525,
+      },
+    });
+    expect(
+      calculatePaymentLimit(
+        enrolled,
+        [{ amount: 100, useSavings: false }] as Repayment[],
+        charges,
+      ),
+    ).toMatchObject({
+      pendingAmount: 100,
+      maximumCashAmount: 425,
+      balanceSummary: { totalPayable: 525 },
+    });
+    expect(
+      calculatePaymentLimit({ ...enrolled, balance: 0 }, [], charges),
+    ).toMatchObject({
+      balanceSummary: { loanBalance: 0, totalPayable: 75 },
+      maximumCashAmount: 75,
+      weeklyPaymentTarget: 75,
     });
     expect(
       calculatePaymentLimit(

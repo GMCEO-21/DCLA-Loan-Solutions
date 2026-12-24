@@ -191,6 +191,7 @@ describe('LoansService', () => {
     find: jest.Mock;
     findOne: jest.Mock;
     delete: jest.Mock;
+    createQueryBuilder: jest.Mock;
   };
 
   const buildLoan = (
@@ -211,6 +212,7 @@ describe('LoansService', () => {
       find: jest.fn(),
       findOne: jest.fn(),
       delete: jest.fn(),
+      createQueryBuilder: jest.fn(),
     };
     const module: TestingModule = await Test.createTestingModule({
       providers: [
@@ -230,7 +232,17 @@ describe('LoansService', () => {
         },
         {
           provide: LoanChargesService,
-          useValue: { isEligible: jest.fn().mockReturnValue(false) },
+          useValue: {
+            isEligible: jest.fn().mockReturnValue(false),
+            getBalanceSummary: (loan: Loan) => ({
+              eligible: false,
+              loanBalance: loan.balance,
+              penaltyAccrued: 0,
+              penaltyOutstanding: 0,
+              pastDueInterestOutstanding: 0,
+              totalPayable: loan.balance,
+            }),
+          },
         },
       ],
     }).compile();
@@ -240,6 +252,50 @@ describe('LoansService', () => {
 
   it('should be defined', () => {
     expect(service).toBeDefined();
+  });
+
+  it('includes the balance summary in the paginated member loans response', async () => {
+    const loan = {
+      ...buildLoan('loan-1', 'active', 200, new Date('2026-10-20')),
+      balance: 5000,
+    };
+    const queryBuilder = {
+      leftJoinAndSelect: jest.fn().mockReturnThis(),
+      where: jest.fn().mockReturnThis(),
+      orderBy: jest.fn().mockReturnThis(),
+      addOrderBy: jest.fn().mockReturnThis(),
+      andWhere: jest.fn().mockReturnThis(),
+      skip: jest.fn().mockReturnThis(),
+      take: jest.fn().mockReturnThis(),
+      getManyAndCount: jest.fn().mockResolvedValue([[loan], 1]),
+    };
+    loanRepository.createQueryBuilder.mockReturnValue(queryBuilder);
+
+    expect(
+      await service.findByMember('member-1', {
+        status: 'active',
+        page: 1,
+        limit: 1,
+      }),
+    ).toEqual({
+      items: [
+        {
+          ...loan,
+          balanceSummary: {
+            eligible: false,
+            loanBalance: 5000,
+            penaltyAccrued: 0,
+            penaltyOutstanding: 0,
+            pastDueInterestOutstanding: 0,
+            totalPayable: 5000,
+          },
+        },
+      ],
+      total: 1,
+      page: 1,
+      limit: 1,
+      totalPages: 1,
+    });
   });
 
   describe('penalty waiver presets', () => {

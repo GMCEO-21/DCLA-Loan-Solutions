@@ -618,7 +618,10 @@ export class LoansService {
     const totalPages = Math.ceil(total / normalizedLimit) || 1;
 
     return {
-      items,
+      items: items.map((loan) => ({
+        ...loan,
+        balanceSummary: this.loanChargesService.getBalanceSummary(loan),
+      })),
       total,
       page: normalizedPage,
       limit: normalizedLimit,

@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { AxiosError, AxiosHeaders } from "axios";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import collectionsService from "../api";
@@ -85,6 +85,41 @@ describe("PaymentDialog errors", () => {
     expect(submit).toBeEnabled();
     fireEvent.change(input, { target: { value: "200.001" } });
     expect(submit).toBeDisabled();
+  });
+
+  it("shows the projected outstanding balance and unpaid charges alongside the reserved payment limit", async () => {
+    vi.mocked(collectionsService.getPaymentLimit).mockResolvedValueOnce({
+      loanId: "loan-1",
+      loanStatus: "active",
+      balance: 850,
+      chargesOutstanding: 125,
+      pendingAmount: 100,
+      maximumCashAmount: 875,
+      weeklyPaymentTarget: 125,
+      availableSavings: 500,
+      asOfDate: "2026-12-21",
+      balanceSummary: {
+        eligible: true,
+        loanBalance: 850,
+        penaltyAccrued: 200,
+        penaltyOutstanding: 100,
+        pastDueInterestOutstanding: 25,
+        totalPayable: 975,
+      },
+    });
+
+    renderPayment();
+    await screen.findByText(/Maximum cash payment: PHP 875/);
+    const summary = screen.getByRole("region", { name: "Loan balance breakdown" });
+    for (const value of ["PHP 975", "PHP 850", "PHP 100", "PHP 25"]) {
+      expect(within(summary).getByText(value, { exact: true })).toBeVisible();
+    }
+    expect(within(summary).getByText("PHP 200 accrued in total")).toBeVisible();
+    expect(within(summary).getByText("Calculated as of Dec 21, 2026")).toBeVisible();
+    fireEvent.change(screen.getByLabelText(/payment amount/i), {
+      target: { value: "975" },
+    });
+    expect(screen.getByRole("button", { name: /process payment/i })).toBeDisabled();
   });
 
   it("uses matching peso prefixes and waits for payment input before showing a shortfall", async () => {

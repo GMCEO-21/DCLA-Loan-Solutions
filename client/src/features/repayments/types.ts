@@ -1,3 +1,5 @@
+import type { LoanBalanceSummary } from "@features/loans/types";
+
 export type RepaymentStatus = "pending" | "approved" | "rejected";
 
 export interface RepaymentMember {
@@ -84,6 +86,7 @@ export interface RepaymentPaymentLimit {
   loanId: string;
   loanStatus: string;
   balance: number;
+  balanceSummary?: LoanBalanceSummary;
   chargesOutstanding: number;
   pendingAmount: number;
   maximumCashAmount: number;
