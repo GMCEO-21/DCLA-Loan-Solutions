@@ -40,11 +40,21 @@ export interface Loan {
   penaltyWaived?: number;
   overdueChargePolicyVersion?: string | null;
   overdueChargePolicyEffectiveDate?: string | null;
+  balanceSummary?: LoanBalanceSummary;
   status: "active" | "paid" | "defaulted" | "netoff" | "payoff";
   netCashReleased?: number | null;
   loanCreatedDate?: Date;
   createdAt: Date;
   updatedAt: Date;
+}
+
+export interface LoanBalanceSummary {
+  eligible: boolean;
+  loanBalance: number;
+  penaltyAccrued: number;
+  penaltyOutstanding: number;
+  pastDueInterestOutstanding: number;
+  totalPayable: number;
 }
 
 export interface LoanWaiver {
@@ -122,6 +132,7 @@ export interface LoanChargeBreakdown {
   pastDueInterestWaived: number;
   pastDueInterestOutstanding: number;
   totalOutstanding: number;
+  balanceSummary?: LoanBalanceSummary;
   entries: LoanChargeLedgerEntry[];
   reconciliation: { reconciled: boolean } | null;
 }

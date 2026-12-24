@@ -174,6 +174,28 @@ export class LoanChargesService {
     };
   }
 
+  getBalanceSummary(loan: Loan) {
+    const eligible = this.isEligible(loan);
+    const outstanding = eligible
+      ? this.getOutstanding(loan)
+      : {
+          penaltyOutstanding: 0,
+          pastDueInterestOutstanding: 0,
+          totalOutstanding: 0,
+        };
+
+    return {
+      eligible,
+      loanBalance: moneyNumber(loan.balance),
+      penaltyAccrued: eligible ? moneyNumber(loan.penaltyAccrued) : 0,
+      penaltyOutstanding: outstanding.penaltyOutstanding,
+      pastDueInterestOutstanding: outstanding.pastDueInterestOutstanding,
+      totalPayable: moneyNumber(
+        money(loan.balance).add(outstanding.totalOutstanding),
+      ),
+    };
+  }
+
   async getBreakdown(loanId: string) {
     const loan = await this.loanRepository.findOne({
       where: { id: loanId },
@@ -203,6 +225,7 @@ export class LoanChargesService {
       pastDueInterestPaid: moneyNumber(loan.pastDueInterestPaid),
       pastDueInterestWaived: moneyNumber(loan.pastDueInterestWaived),
       ...this.getOutstanding(loan),
+      balanceSummary: this.getBalanceSummary(loan),
       entries,
       reconciliation: eligible ? await this.reconcile(loanId) : null,
     };

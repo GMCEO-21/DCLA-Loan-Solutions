@@ -30,6 +30,41 @@ const member = {
 } as unknown as MemberWithLoans;
 
 describe("MembersTable actions layout", () => {
+  it("allows staff to inspect charges on an active loan with zero regular balance", () => {
+    const chargeOnlyMember = {
+      ...member,
+      totalBalance: 0,
+      loans: member.loans.map((loan) => ({ ...loan, balance: 0 })),
+    };
+    const onOpenPaymentDialog = vi.fn();
+    render(
+      <ThemeProvider theme={theme}>
+        <MembersTable
+          members={[chargeOnlyMember]}
+          getStatusColor={() => "error"}
+          getStatusLabel={() => "UNPAID"}
+          getCollectionMetrics={() => ({ received: 0, due: 0 })}
+          getPaymentInfo={() => ({
+            weeklyDue: 0,
+            shortfall: 0,
+            totalPaid: 12000,
+            weeksCovered: 24,
+          })}
+          formatCurrency={(amount) => `PHP ${amount}`}
+          onOpenPaymentDialog={onOpenPaymentDialog}
+          onOpenSavingsDialog={vi.fn()}
+          onOpenReloanDialog={vi.fn()}
+          canManageSavings
+          canReloan={false}
+        />
+      </ThemeProvider>,
+    );
+    const payment = screen.getByRole("button", { name: "Payment" });
+    expect(payment).toBeEnabled();
+    payment.click();
+    expect(onOpenPaymentDialog).toHaveBeenCalledWith(chargeOnlyMember);
+  });
+
   it("aligns payment, savings, reloan, and expansion controls", () => {
     render(
       <ThemeProvider theme={theme}>

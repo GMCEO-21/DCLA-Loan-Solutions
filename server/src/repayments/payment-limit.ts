@@ -9,15 +9,16 @@ export function calculatePaymentLimit(
   pending: Repayment[],
   charges: Pick<
     LoanChargesService,
-    'isEligible' | 'getOutstanding' | 'previewPaymentAllocation'
+    'getBalanceSummary' | 'getOutstanding' | 'previewPaymentAllocation'
   >,
 ) {
   const remaining = { ...loan };
-  const eligible = charges.isEligible(loan);
-  const chargeOutstanding = eligible
-    ? charges.getOutstanding(loan).totalOutstanding
-    : 0;
-  const totalOutstanding = money(loan.balance).add(chargeOutstanding);
+  const balanceSummary = charges.getBalanceSummary(loan);
+  const eligible = balanceSummary.eligible;
+  const chargeOutstanding = money(balanceSummary.penaltyOutstanding).add(
+    balanceSummary.pastDueInterestOutstanding,
+  );
+  const totalOutstanding = money(balanceSummary.totalPayable);
   let reserved = new Decimal(0);
   for (const posting of pending) {
     const allocation = charges.previewPaymentAllocation(
@@ -51,6 +52,7 @@ export function calculatePaymentLimit(
     loanId: loan.id,
     loanStatus: loan.status,
     balance: moneyNumber(loan.balance),
+    balanceSummary,
     chargesOutstanding: moneyNumber(chargeOutstanding),
     pendingAmount: moneyNumber(reserved),
     maximumCashAmount: moneyNumber(

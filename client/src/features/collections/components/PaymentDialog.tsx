@@ -16,7 +16,7 @@ import {
   IconButton,
   InputAdornment,
 } from "@mui/material";
-import { Payment, AccountBalance, Savings, Close } from "@mui/icons-material";
+import { Payment, Savings, Close } from "@mui/icons-material";
 import { useState, useEffect } from "react";
 import collectionsService from "../api";
 import type { MemberWithLoans } from "../types";
@@ -25,6 +25,8 @@ import type {
   RepaymentPaymentLimit,
 } from "@features/repayments/types";
 import { getApiErrorMessage } from "@utils/apiError";
+import LoanBalanceBreakdown from "@features/loans/components/LoanBalanceBreakdown";
+import { formatCollectionDate } from "@features/loans/utils/date";
 
 type MemberLoan = MemberWithLoans["loans"][number] & {
   weeklyPaymentAmount?: number;
@@ -251,6 +253,8 @@ export function PaymentDialog({
 
   const weeklyPayment =
     activeLoan?.weeklyPaymentAmount || member.weeklyPaymentAmount || 0;
+  const currentPaymentLimit =
+    paymentLimit?.loanId === activeLoanId ? paymentLimit : null;
   const availableSavings = paymentLimit?.availableSavings ?? 0;
   const parsedAmount = Number(paymentAmount || "0");
   const parsedSavingsDeposit = Number(savingsDepositAmount || "0");
@@ -388,41 +392,24 @@ export function PaymentDialog({
         )}
 
         {/* Member Financial Overview */}
-        <Grid container spacing={3} sx={{ mb: 3 }}>
-          <Grid item xs={12} md={6}>
-            <Card
-              elevation={0}
-              sx={{
-                height: "100%",
-                border: "1px solid",
-                borderColor: "divider",
-              }}
-            >
-              <CardContent>
-                <Typography
-                  variant="h6"
-                  sx={{
-                    mb: 2,
-                    color: "#1e293b",
-                    display: "flex",
-                    alignItems: "center",
-                    gap: 1,
-                  }}
-                >
-                  <AccountBalance sx={{ color: "#ef4444" }} />
-                  Outstanding Balance
-                </Typography>
-                <Typography
-                  variant="h5"
-                  sx={{ fontWeight: 700, color: "#ef4444" }}
-                >
-                  {formatCurrency(member.totalBalance)}
-                </Typography>
-              </CardContent>
-            </Card>
-          </Grid>
+        <Box sx={{ mb: 3 }}>
+          <LoanBalanceBreakdown
+            summary={currentPaymentLimit?.balanceSummary}
+            fallbackBalance={currentPaymentLimit?.balance ?? member.totalBalance}
+            loading={Boolean(
+              open && activeLoanId && !currentPaymentLimit && !limitError,
+            )}
+            asOf={
+              currentPaymentLimit
+                ? formatCollectionDate(currentPaymentLimit.asOfDate)
+                : undefined
+            }
+            formatAmount={formatCurrency}
+          />
+        </Box>
 
-          <Grid item xs={12} md={6}>
+        <Grid container spacing={2} sx={{ mb: 3 }}>
+          <Grid item xs={12} sm={4}>
             <Card
               elevation={0}
               sx={{
@@ -433,10 +420,10 @@ export function PaymentDialog({
             >
               <CardContent>
                 <Typography
-                  variant="h6"
+                  variant="body2"
+                  color="text.secondary"
                   sx={{
-                    mb: 2,
-                    color: "#1e293b",
+                    mb: 1,
                     display: "flex",
                     alignItems: "center",
                     gap: 1,
@@ -446,18 +433,15 @@ export function PaymentDialog({
                   Weekly Payment
                 </Typography>
                 <Typography
-                  variant="h5"
-                  sx={{ fontWeight: 700, color: "#3b82f6" }}
+                  variant="h6"
+                  sx={{ fontWeight: 600, color: "#3b82f6" }}
                 >
                   {formatCurrency(weeklyPayment)}
                 </Typography>
               </CardContent>
             </Card>
           </Grid>
-        </Grid>
-
-        <Grid container spacing={3} sx={{ mb: 3 }}>
-          <Grid item xs={12} md={6}>
+          <Grid item xs={12} sm={4}>
             <Card
               elevation={0}
               sx={{
@@ -486,7 +470,7 @@ export function PaymentDialog({
             </Card>
           </Grid>
 
-          <Grid item xs={12} md={6}>
+          <Grid item xs={12} sm={4}>
             <Card
               elevation={0}
               sx={{

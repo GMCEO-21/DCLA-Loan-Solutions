@@ -119,6 +119,65 @@ function createServiceHarness(options?: {
 }
 
 describe('LoanChargesService', () => {
+  it('summarizes the unpaid balance and accrued penalties with exact cents', () => {
+    const { service, loan } = createServiceHarness({
+      loan: eligibleLoan({
+        balance: 5000.01,
+        penaltyAccrued: 400,
+        penaltyPaid: 100,
+        penaltyWaived: 50,
+        pastDueInterestAccrued: 101.53,
+        pastDueInterestPaid: 20,
+        pastDueInterestWaived: 1.52,
+      }),
+    });
+
+    expect(service.getBalanceSummary(loan)).toEqual({
+      eligible: true,
+      loanBalance: 5000.01,
+      penaltyAccrued: 400,
+      penaltyOutstanding: 250,
+      pastDueInterestOutstanding: 80.01,
+      totalPayable: 5330.02,
+    });
+    expect(loan.balance).toBe(5000.01);
+  });
+
+  it('excludes charges for legacy loans and clamps settled charge balances to zero', () => {
+    const { service, loan } = createServiceHarness({
+      loan: eligibleLoan({
+        balance: 0,
+        penaltyAccrued: 100,
+        penaltyPaid: 80,
+        penaltyWaived: 30,
+        pastDueInterestAccrued: 50,
+        pastDueInterestPaid: 50,
+      }),
+    });
+    expect(service.getBalanceSummary(loan)).toMatchObject({
+      eligible: true,
+      penaltyAccrued: 100,
+      penaltyOutstanding: 0,
+      pastDueInterestOutstanding: 0,
+      totalPayable: 0,
+    });
+    expect(
+      service.getBalanceSummary({
+        ...loan,
+        balance: 1000,
+        penaltyAccrued: 500,
+        overdueChargePolicyVersion: null,
+      }),
+    ).toEqual({
+      eligible: false,
+      loanBalance: 1000,
+      penaltyAccrued: 0,
+      penaltyOutstanding: 0,
+      pastDueInterestOutstanding: 0,
+      totalPayable: 1000,
+    });
+  });
+
   it('allocates penalty, PDI, then contractual balance', () => {
     const { service, loan } = createServiceHarness({
       loan: eligibleLoan({
